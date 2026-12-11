@@ -1,10 +1,11 @@
-import io, json, os, re, tempfile, urllib.request, zipfile
+import difflib, io, json, os, re, tempfile, urllib.request, zipfile
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from . import graph
+from . import ai, extras, graph, problems
+from .convert import TARGETS, convert as convert_file
 from .flow import cfg
 
 app = FastAPI(title="CodeAtlas")
@@ -74,6 +75,9 @@ def doc():
     out = ["# Architecture"]
     for i, n in g.nodes(data=True):
         if n["kind"] != "file": out.append(f"- {summary(i)['answer']}")
+    out.append("\n## Connections")
+    out += [f"- {g.nodes[a]['name']} -> {g.nodes[b]['name']}: {d['reason']} ({d['file']}:{d['line']}, {d['confidence']}) `{d['snippet']}`"
+            for a, b, d in g.edges(data=True) if d["type"] != "contains"]
     return PlainTextResponse("\n".join(out), headers={"Content-Disposition": "attachment; filename=architecture.md"})
 
 @app.get("/api/source")
@@ -128,19 +132,18 @@ def ask(q: Question):
             d = graph.deps(g)
             if a in d and b in d and graph.nx.has_path(d, a, b):
                 path = graph.nx.shortest_path(d, a, b)
-                return {"answer": "Flow:\n" + "\n".join(f"{g.nodes[i]['name']}  ({g.nodes[i]['file']}:{g.nodes[i]['line']})" for i in path), "highlight": path}
+                return {"steps": extras.trace(g, a, b), "answer": "Flow:\n" + "\n".join(f"{g.nodes[i]['name']}  ({g.nodes[i]['file']}:{g.nodes[i]['line']})" for i in path), "highlight": path}
     hit = named[0][1] if named else q.node
-    if hit not in g and not os.getenv("ANTHROPIC_API_KEY"): return {"answer": "Name a symbol or select a node first.", "highlight": []}
-    facts = graph.impact(g, hit)
+    if hit not in g and os.getenv("NO_AI"): return {"answer": "Name a symbol or select a node first.", "highlight": []}
+    facts = graph.impact(g, hit) if hit in g else {"upstream": [], "downstream": []}
     ids = [x for x in [hit] if x in g] + [*facts["upstream"], *facts["downstream"]]
     answer = (f"{hit}\nDepends on it: {', '.join(facts['upstream']) or 'nothing found'}\n"
               f"It depends on: {', '.join(facts['downstream']) or 'nothing found'}")
-    if os.getenv("ANTHROPIC_API_KEY"):
-        try:
-            answer, used = agent(g, q.question, hit)
-            ids = used or ids
-        except Exception as e:
-            answer += f"\n(AI unavailable: {e})"
+    try:
+        if ai.provider() == "anthropic": answer, used = agent(g, q.question, hit); ids = used or ids
+        else: answer = cited(g, q.question, ids) or answer
+    except Exception as e:
+        answer += f"\n(AI unavailable: {e})"
     return {"answer": answer, "highlight": ids}
 
 @app.get("/api/export", response_class=HTMLResponse)
@@ -154,6 +157,143 @@ def export():
             f'elements:{blob},layout:{{name:"cose"}},style:[{{selector:"node",style:{{label:"data(name)"}}}},'
             '{selector:"edge",style:{"curve-style":"bezier","target-arrow-shape":"triangle"}}]})</script>')
     return HTMLResponse(page, headers={"Content-Disposition": "attachment; filename=codeatlas.html"})
+
+def cited(g, question, ids):
+    """Retrieval for local models: send graph facts plus the source of the relevant nodes; demand file:line citations."""
+    ids = ids or [i for i in g if any(w in i.lower() for w in re.findall(r"[a-z_][\w-]{3,}", question.lower()))][:8]
+    ctx = []
+    for i in ids[:12]:
+        n = g.nodes[i]; lines = state["src"][n["file"]].splitlines()[n["line"] - 1:min(n["end"], n["line"] + 40)]
+        links = [f"  {d['reason']} -> {b} ({d['file']}:{d['line']})" for _, b, d in g.out_edges(i, data=True) if d["type"] != "contains"]
+        ctx.append(f"### {i} ({n['file']}:{n['line']})\n" + "\n".join(links) + "\n" + "\n".join(lines))
+    if not ctx: return None
+    return ai.complete("Answer only from the given code. Cite every claim as file:line. Say 'not found' if the code does not show it.",
+                       question + "\n\n" + "\n\n".join(ctx))
+
+@app.get("/api/problems")
+def find_problems(compilers: bool = True):
+    current()
+    return extras.rule_violations(state["g"], state.get("rules", [])) + problems.find(state["g"], state["src"], compilers)
+
+class Problem(BaseModel):
+    file: str
+    line: int
+    rule: str
+    message: str = ""
+
+@app.post("/api/fix")
+def fix(p: Problem):
+    """Propose a fix, re-check it with the compiler/linter, return before/after. Nothing is applied here."""
+    current()
+    if p.file not in state["src"]: raise HTTPException(404, "Unknown file")
+    before = state["src"][p.file]
+    after = problems.quick_fix(before, p.model_dump())
+    how = "rule"
+    if after is None:
+        try: after = ai.code_block(ai.complete("You fix one problem in a file. Return the whole corrected file in one code block. Change nothing else.",
+                                               f"File {p.file}, line {p.line}: {p.message}\n```\n{before}\n```"))
+        except RuntimeError as e: raise HTTPException(503, str(e))
+        how = "ai"
+    ok, left, log, tool = problems.check_text(p.file, after)
+    diff = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True), p.file, p.file))
+    return {"file": p.file, "before": before, "after": after, "diff": diff, "verified": ok, "checker": tool, "log": log, "source": how}
+
+class Accept(BaseModel):
+    file: str
+    text: str
+
+def reload_sources():
+    with tempfile.TemporaryDirectory() as tmp:
+        for f, t in state["src"].items(): Path(tmp, f).parent.mkdir(parents=True, exist_ok=True); Path(tmp, f).write_text(t)
+        return load(tmp)
+
+@app.post("/api/fix/accept")
+def accept(a: Accept):
+    current(); state["src"][a.file] = a.text
+    return reload_sources()
+
+class Convert(BaseModel):
+    file: str
+    target: str
+
+@app.get("/api/convert/targets")
+def targets(): return {"targets": TARGETS, "order": graph.file_order(current())}
+
+@app.post("/api/convert")
+def convert(c: Convert):
+    g = current()
+    if c.file not in state["src"]: raise HTTPException(404, "Unknown file")
+    lang = g.nodes[c.file]["lang"]
+    if c.target not in TARGETS.get(lang, []): raise HTTPException(400, f"{lang} converts to: {', '.join(TARGETS.get(lang, [])) or 'nothing yet'}")
+    try: return convert_file(c.file, state["src"][c.file], lang, c.target)
+    except RuntimeError as e: raise HTTPException(503, str(e))
+
+@app.get("/api/export/{fmt}", response_class=PlainTextResponse)
+def export_text(fmt: str):
+    if fmt not in ("mermaid", "plantuml"): raise HTTPException(404, "Use mermaid or plantuml")
+    text = graph.mermaid(current()) if fmt == "mermaid" else graph.plantuml(current())
+    return PlainTextResponse(text, headers={"Content-Disposition": f"attachment; filename=codeatlas.{'mmd' if fmt == 'mermaid' else 'puml'}"})
+
+@app.get("/api/download")
+def download():
+    current(); b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        for f, t in state["src"].items(): z.writestr(f, t)
+    from fastapi.responses import Response
+    return Response(b.getvalue(), media_type="application/zip", headers={"Content-Disposition": "attachment; filename=project-fixed.zip"})
+
+class Body(BaseModel):
+    text: str = ""
+    rules: list[str] = []
+    name: str = "process"
+    chart: dict | None = None
+
+@app.post("/api/baseline")
+def baseline(): state["baseline"] = graph.to_json(current()); return {"saved": len(state["baseline"]["nodes"])}
+
+@app.get("/api/diff")
+def diff():
+    if "baseline" not in state: raise HTTPException(400, "Save a baseline first, then load the newer version")
+    return extras.arch_diff(state["baseline"], graph.to_json(current()))
+
+@app.post("/api/rules")
+def rules(b: Body):
+    current(); state["rules"] = [r for r in b.rules if r.strip()]
+    return extras.rule_violations(state["g"], state["rules"])
+
+@app.get("/api/simulate")
+def simulate(id: str): return extras.simulate(current(), id)
+
+@app.get("/api/business")
+def business(id: str):
+    g = current()
+    if id not in g or g.nodes[id]["kind"] == "file": raise HTTPException(400, "Select a program, paragraph or function")
+    return extras.business_rules(g, state["src"], id)
+
+@app.get("/api/trace")
+def trace(a: str, b: str):
+    try: return extras.trace(current(), a, b)
+    except Exception: raise HTTPException(404, "No dependency path between those nodes")
+
+@app.post("/api/text-flow")
+def text_flow(b: Body): return extras.text_flow(b.text)
+
+@app.post("/api/flow-code")
+def flow_code(b: Body): return {"code": extras.flow_code(b.chart, b.name)}
+
+@app.post("/api/drift")
+def drift(b: Body): return extras.drift(current(), b.text)
+
+@app.get("/api/comments")
+def comments(): return state.setdefault("comments", {})
+
+class Comment(BaseModel):
+    node: str
+    text: str
+
+@app.post("/api/comments")
+def add_comment(c: Comment):
+    state.setdefault("comments", {}).setdefault(c.node, []).append(c.text[:2000]); return state["comments"]
 
 DIST = Path(__file__).parents[2] / "frontend/dist"
 if DIST.exists(): app.mount("/", StaticFiles(directory=DIST, html=True))

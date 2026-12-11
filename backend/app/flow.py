@@ -48,6 +48,8 @@ def legacy_items(lines, first):
         if u.endswith(".") and not u.startswith("IF "): stack.clear()
     return root
 
+IO = re.compile(r"\b(print|input|DISPLAY|ACCEPT|READ|WRITE|OPEN|System\.out|console\.log)\b", re.I)
+
 def cfg(node, text):
     lines = text.splitlines()
     if node["lang"] == "python":
@@ -63,16 +65,17 @@ def cfg(node, text):
             todo += t.children
     else:
         items = legacy_items(lines[node["line"] - 1:node["end"]], node["line"])
-    nodes, edges = [{"id": "start", "name": "start " + node["name"], "line": node["line"]}], []
-    ends = []
+    nodes, edges = [{"id": "start", "name": "start " + node["name"], "line": node["line"], "kind": "start"}], []
+    ends, unreachable = [], []
     def add(item, preds):
         i = f"s{len(nodes)}"
-        nodes.append({"id": i, "name": f"{item[1]}: {item[2][:60]}", "line": item[1], "kind": item[0]})
+        kind = "io" if item[0] == "stmt" and IO.search(item[2]) else item[0]
+        nodes.append({"id": i, "name": f"{item[1]}: {item[2][:60]}", "line": item[1], "kind": kind})
         edges.extend({"source": a, "target": i, "type": label} for a, label in preds)
         return i
     def seq(items, preds):
-        for item in items:
-            if not preds: break
+        for k, item in enumerate(items):
+            if not preds: unreachable.extend(x[1] for x in items[k:]); break
             i = add(item, preds)
             if item[0] == "if": preds = seq(item[3], [(i, "yes")]) + seq(item[4], [(i, "no")])
             elif item[0] == "loop":
@@ -83,4 +86,4 @@ def cfg(node, text):
         return preds
     ends += seq(items, [("start", "")])
     add(["end", node["end"], "end", [], []], ends)
-    return {"nodes": nodes, "edges": edges}
+    return {"nodes": nodes, "edges": edges, "unreachable": unreachable}

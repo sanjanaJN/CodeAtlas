@@ -110,3 +110,71 @@ PARSERS = {**{e: lambda p, t: ([file_node(p, t, "config")], []) for e in (".json
            ".f": fortran, ".f90": fortran, ".sql": sql,
            ".cpy": lambda p, t: ([file_node(p, t, "cobol")], []),
            ".inc": lambda p, t: ([file_node(p, t, "fortran")], [])}
+
+# ---- Structural plugins: one small parser per language over the same node/ref shape. ----
+CALL = r"\b([A-Za-z_]\w*)\s*\("
+def structural(lang, defs, calls=CALL, inc=None, flags=re.M):
+    def parse(path, text):
+        nodes, refs, lines = [file_node(path, text, lang)], [], text.splitlines()
+        found = [(text[:m.start()].count("\n") + 1, m[m.lastindex]) for m in re.finditer(defs, text, flags)]
+        for k, (line, name) in enumerate(found):
+            end = found[k + 1][0] - 1 if k + 1 < len(found) else len(lines)
+            n = node(path, name, "function", lang, line, end)
+            n["level"] = "structural"; nodes.append(n); refs.append((path, n["id"], "contains"))
+            body = "\n".join(lines[line - 1:end])
+            refs.extend((n["id"], c, "calls") for c in set(re.findall(calls, body, re.I)) if c.lower() != name.lower())
+        if inc: refs.extend((path, Path(x).stem, "includes") for x in re.findall(inc, text, re.M | re.I))
+        refs.extend((path, t, "uses") for t in SQL_USE.findall(text) if '"' in text or "'" in text)
+        return nodes, refs
+    return parse
+
+def basic(path, text):
+    """Classic BASIC: every GOSUB/GOTO target line becomes a node."""
+    nodes, refs, lines = [file_node(path, text, "basic")], [], text.splitlines()
+    nums = [(i, int(m[1])) for i, l in enumerate(lines, 1) if (m := re.match(r"\s*(\d+)\s", l))]
+    targets = {int(x) for x in re.findall(r"\bGO\s*SUB\s+(\d+)", text, re.I)} | {nums[0][1]} if nums else set()
+    starts = [(i, n) for i, n in nums if n in targets]
+    for k, (i, n) in enumerate(starts):
+        end = starts[k + 1][0] - 1 if k + 1 < len(starts) else len(lines)
+        nd = node(path, f"L{n}", "function", "basic", i, end); nodes.append(nd); refs.append((path, nd["id"], "contains"))
+        refs.extend((nd["id"], f"L{t}", "calls") for t in re.findall(r"\bGO\s*SUB\s+(\d+)", "\n".join(lines[i - 1:end]), re.I))
+    return nodes, refs
+
+JS_IMPORT = r"""(?:from\s+|require\()\s*['"]([^'"]+)['"]"""
+PARSERS.update({
+    ".js": structural("javascript", r"(?:function\s+(\w+)|(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)", inc=JS_IMPORT),
+    ".ts": structural("typescript", r"(?:function\s+(\w+)|(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)", inc=JS_IMPORT),
+    ".go": structural("go", r"^func\s+(?:\([^)]*\)\s*)?(\w+)"),
+    ".rs": structural("rust", r"^\s*(?:pub\s+)?fn\s+(\w+)", inc=r"^\s*mod\s+(\w+);"),
+    ".kt": structural("kotlin", r"^\s*(?:\w+\s+)*fun\s+(\w+)"),
+    ".cs": structural("csharp", r"^\s*(?:public|private|protected|internal|static|\s)+[\w<>\[\]]+\s+(\w+)\s*\([^;]*$"),
+    ".c": structural("c", r"^[\w\s\*]+?\b(\w+)\s*\([^;]*\)\s*\{", inc=r'#include\s+"([^"]+)"'),
+    ".cpp": structural("cpp", r"^[\w\s\*:&<>]+?\b(\w+)\s*\([^;]*\)\s*(?:const\s*)?\{", inc=r'#include\s+"([^"]+)"'),
+    ".pas": structural("pascal", r"^\s*(?:procedure|function)\s+(\w+)", calls=r"\b(\w+)\s*[;(]", inc=r"^\s*uses\s+(\w+)", flags=re.M | re.I),
+    ".bas": basic,
+    ".frm": structural("vb6", r"^\s*(?:Public\s+|Private\s+)?(?:Sub|Function)\s+(\w+)", calls=r"\bCall\s+(\w+)", flags=re.M | re.I),
+    ".pli": structural("pli", r"^\s*(\w+)\s*:\s*PROC", calls=r"\bCALL\s+(\w+)", inc=r"%INCLUDE\s+(\w+)", flags=re.M | re.I),
+    ".mod": structural("modula2", r"^\s*PROCEDURE\s+(\w+)", inc=r"^\s*FROM\s+(\w+)\s+IMPORT", flags=re.M),
+})
+PARSERS[".vb"] = PARSERS[".cls"] = PARSERS[".frm"]
+PARSERS[".tsx"], PARSERS[".jsx"], PARSERS[".h"], PARSERS[".hpp"], PARSERS[".pl1"] = PARSERS[".ts"], PARSERS[".js"], PARSERS[".c"], PARSERS[".cpp"], PARSERS[".pli"]
+LEVELS = {"cobol": "deep", "fortran": "deep", "python": "deep", "java": "deep", "sql": "deep", "basic": "structural"}
+
+def jcl(path, text):
+    """JCL: each EXEC PGM= step runs a program; DSN= datasets are linked by extras.link_shared."""
+    nodes, refs, lines = [file_node(path, text, "jcl")], [], text.splitlines()
+    for i, l in enumerate(lines, 1):
+        if m := re.match(r"//(\w+)\s+EXEC\s+(?:PGM=)?(\w+)", l, re.I):
+            n = node(path, m[1], "function", "jcl", i, i); nodes.append(n); refs += [(path, n["id"], "contains"), (n["id"], m[2], "runs")]
+    for k, n in enumerate(nodes[1:], 1): n["end"] = nodes[k + 1]["line"] - 1 if k + 1 < len(nodes) else len(lines)
+    return nodes, refs
+
+def shell(path, text):
+    """Shell/cron/CI steps: java X, python x.py, ./prog, cobcrun PROG."""
+    nodes, refs = [file_node(path, text, "shell")], []
+    for i, l in enumerate(text.splitlines(), 1):
+        for m in re.finditer(r"\b(?:java(?:\s+-\S+)*|python3?|node|cobcrun|\./)\s*([\w./-]+)", l):
+            refs.append((path, Path(m[1]).stem, "runs"))
+    return nodes, refs
+
+PARSERS.update({".jcl": jcl, ".sh": shell, ".bat": shell, ".yml": shell, ".yaml": shell, ".cron": shell})

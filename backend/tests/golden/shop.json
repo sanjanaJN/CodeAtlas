@@ -1,0 +1,10 @@
+{"edges": [
+  ["api/orders.py::create_order", "api/orders.py::bill"],
+  ["api/orders.py::bill", "services/Billing.java::main"],
+  ["services/Billing.java::main", "services/Billing.java::charge"],
+  ["services/Billing.java::charge", "legacy/INTEREST.cbl::INTEREST"],
+  ["legacy/INTEREST.cbl::INTEREST", "legacy/INTEREST.cbl::MAIN-PARA"],
+  ["legacy/INTEREST.cbl::MAIN-PARA", "legacy/INTEREST.cbl::CALC-PARA"],
+  ["legacy/INTEREST.cbl::CALC-PARA", "db/schema.sql::ACCOUNTS"],
+  ["legacy/INTEREST.cbl::INTEREST", "legacy/ACCT.cpy"]
+]}
