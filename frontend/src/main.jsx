@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import cytoscape from "cytoscape";
-import Editor, { DiffEditor } from "@monaco-editor/react";
 import svg from "cytoscape-svg";
 import dagre from "cytoscape-dagre";
 import { create } from "zustand";
@@ -10,7 +9,11 @@ import { drawLarge } from "./large.js";
 import "./style.css";
 
 const LARGE = 1500;
-const STEPS = [["load", "Load project"], ["map", "Explore map"], ["ask", "Ask questions"], ["links", "Connections"], ["problems", "Find and fix problems"], ["impact", "Change impact"], ["flow", "Flowcharts"], ["convert", "Convert language"], ["export", "Export and share"]];
+// Plain words for a connection: "create calls save", "Sure / Likely / Not sure".
+const VERB = { calls: "calls", includes: "imports", uses: "reads or writes", inherits: "extends", tests: "is a test for", possible: "might call", runs: "runs", http: "calls the web address of", cochange: "often changes together with" };
+const SURE = { high: "Sure", medium: "Likely", low: "Not sure" };
+const STEPS = [["load", "Open project"], ["files", "My files"], ["map", "Explore map"], ["ask", "Ask a question"], ["links", "Why linked"], ["problems", "Fix mistakes"], ["impact", "If I change it"], ["flow", "Make flowchart"], ["convert", "Convert code"], ["export", "Download and share"]];
+const FULL = ["python", "java", "cobol", "fortran", "sql"]; // languages that are read in detail
 
 cytoscape.use(svg);
 cytoscape.use(dagre);
@@ -28,21 +31,119 @@ const api = async (url, options) => {
   return r.json();
 };
 
-// Layered layout: the flow reads in one direction and boxes never share space.
-// Boxes with no connections are lined up in a grid underneath.
-function arrange(cy, direction) {
-  const loose = cy.nodes().filter((n) => !n.isParent() && !n.isChild() && n.degree(false) === 0);
-  const linked = cy.elements().difference(loose);
-  linked.layout({ name: "dagre", rankDir: direction, nodeSep: 40, rankSep: 100, edgeSep: 20, fit: false, animate: false }).run();
-  if (loose.length) {
-    const area = linked.length ? linked.boundingBox() : { x1: 0, y2: 0 };
-    const columns = Math.ceil(Math.sqrt(loose.length / 2)) + 1;
-    loose.sort((a, b) => String(a.data("name")).localeCompare(String(b.data("name"))))
-      .forEach((n, i) => { n.position({ x: area.x1 + 150 + (i % columns) * 300, y: area.y2 + 100 + Math.floor(i / columns) * 60 }); });
+// Layered layout, always top to bottom: every arrow points down the page and no two boxes share space.
+// items: [{ id, w, h, name }], links: [[from, to]]. Returns box centres measured from the top-left corner.
+// Boxes with no links are packed in rows underneath the connected ones.
+const GAP = 60, RANK = 120, GROUP_PAD = 40;
+function layers(items, links) {
+  const pos = {}, ids = new Set(items.map((i) => i.id)), seen = new Set(), pairs = [];
+  links.forEach(([a, b]) => { const k = a + "\n" + b; if (a !== b && ids.has(a) && ids.has(b) && !seen.has(k)) { seen.add(k); pairs.push([a, b]); } });
+  const used = new Set(pairs.flat()), linked = items.filter((i) => used.has(i.id)), loose = items.filter((i) => !used.has(i.id));
+  let w = 0, h = 0;
+  if (linked.length) {
+    // laid out on a scratch graph so group boxes never confuse the layout
+    const tmp = cytoscape({ headless: true, styleEnabled: true, style: [{ selector: "node", style: { width: "data(w)", height: "data(h)" } }],
+      elements: [...linked.map((i) => ({ data: { id: i.id, w: i.w, h: i.h } })), ...pairs.map(([a, b], k) => ({ data: { id: "e" + k, source: a, target: b } }))] });
+    tmp.layout({ name: "dagre", rankDir: "TB", nodeSep: GAP, rankSep: RANK, edgeSep: 20, fit: false, animate: false }).run();
+    const box = tmp.nodes().boundingBox({ includeLabels: false });
+    tmp.nodes().forEach((n) => { pos[n.id()] = { x: n.position("x") - box.x1, y: n.position("y") - box.y1 }; });
+    w = box.w; h = box.h; tmp.destroy();
   }
+  if (loose.length) {
+    const limit = Math.max(w, 700); let x = 0, y = linked.length ? h + RANK / 2 : 0, rowH = 0;
+    [...loose].sort((a, b) => String(a.name).localeCompare(String(b.name))).forEach((i) => {
+      if (x > 0 && x + i.w > limit) { y += rowH + 30; x = 0; rowH = 0; }
+      pos[i.id] = { x: x + i.w / 2, y: y + i.h / 2 };
+      x += i.w + GAP / 2; rowH = Math.max(rowH, i.h); w = Math.max(w, x - GAP / 2);
+    });
+    h = y + rowH;
+  }
+  return { pos, w, h };
+}
+
+// Folders / clusters / files are laid out as one block each (their members top to bottom inside),
+// then the blocks themselves are layered top to bottom, so a group never lands on top of another.
+function arrange(cy) {
+  const size = (n) => ({ id: n.id(), name: n.data("name"), w: n.outerWidth(), h: n.outerHeight() });
+  const owner = {}, inside = {};
+  const items = cy.nodes().filter((n) => !n.isChild()).map((n) => {
+    owner[n.id()] = n.id();
+    if (!n.isParent()) return size(n);
+    const kids = n.children();
+    kids.forEach((c) => { owner[c.id()] = n.id(); });
+    const inner = layers(kids.map(size), kids.edgesWith(kids).map((e) => [e.source().id(), e.target().id()]));
+    const label = String(n.data("name")).length * 7 + 20, w = Math.max(inner.w, label) + 2 * GROUP_PAD;
+    inside[n.id()] = inner.pos;
+    return { id: n.id(), name: n.data("name"), w, h: inner.h + 2 * GROUP_PAD, dx: (w - inner.w) / 2 };
+  });
+  const outer = layers(items, cy.edges().map((e) => [owner[e.source().id()], owner[e.target().id()]]));
+  cy.batch(() => items.forEach((i) => {
+    const c = outer.pos[i.id];
+    if (!inside[i.id]) return cy.getElementById(i.id).position(c);
+    Object.entries(inside[i.id]).forEach(([id, p]) => cy.getElementById(id).position({ x: c.x - i.w / 2 + i.dx + p.x, y: c.y - i.h / 2 + GROUP_PAD + p.y }));
+  }));
   cy.fit(undefined, 40);
   // Too big to read when fitted: start at the beginning at a readable size instead.
   if (cy.zoom() < 0.6) { const b = cy.elements().boundingBox(); cy.zoom(0.6); cy.pan({ x: 40 - b.x1 * 0.6, y: 40 - b.y1 * 0.6 }); }
+}
+
+// Plain code and diff viewers. They need nothing from the internet, so they always show up (no blank boxes).
+function CodeView({ value, ed, onPick, onReady }) {
+  const box = useRef(), [mark, setMark] = useState([0, 0]);
+  useEffect(() => {
+    ed.current = {
+      revealLineInCenter: (l) => { const el = box.current?.children[l - 1]; if (el) box.current.scrollTop = el.offsetTop - box.current.clientHeight / 2; },
+      setSelection: (r) => setMark([r.startLineNumber, r.endLineNumber - 1]),
+      setPosition: (p) => setMark([p.lineNumber, p.lineNumber]),
+    };
+    if (value) onReady();
+  }, [value]);
+  return <div className="codeview" ref={box}>{String(value).split("\n").map((t, i) =>
+    <div key={i} className={i + 1 >= mark[0] && i + 1 <= mark[1] ? "on" : ""} onClick={() => { setMark([i + 1, i + 1]); onPick(i + 1); }}><i>{i + 1}</i><code>{t || " "}</code></div>)}</div>;
+}
+
+function diffRows(before, after) {
+  const a = before.split("\n"), b = after.split("\n");
+  let s = 0; while (s < a.length && s < b.length && a[s] === b[s]) s++;
+  let ea = a.length, eb = b.length; while (ea > s && eb > s && a[ea - 1] === b[eb - 1]) { ea--; eb--; }
+  const x = a.slice(s, ea), y = b.slice(s, eb), rows = [];
+  for (let i = Math.max(0, s - 3); i < s; i++) rows.push([" ", a[i], i + 1]);
+  if (x.length * y.length > 2e6) { x.forEach((t, i) => rows.push(["-", t, s + i + 1])); y.forEach((t) => rows.push(["+", t, ""])); }
+  else {
+    const m = y.length, L = Array.from({ length: x.length + 1 }, () => new Uint32Array(m + 1));
+    for (let i = x.length - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    let i = 0, j = 0;
+    while (i < x.length || j < m) {
+      if (i < x.length && j < m && x[i] === y[j]) { rows.push([" ", x[i], s + i + 1]); i++; j++; }
+      else if (i < x.length && (j === m || L[i + 1][j] >= L[i][j + 1])) { rows.push(["-", x[i], s + i + 1]); i++; }
+      else { rows.push(["+", y[j], ""]); j++; }
+    }
+  }
+  for (let i = ea; i < Math.min(a.length, ea + 3); i++) rows.push([" ", a[i], i + 1]);
+  return { rows, same: x.length === 0 && y.length === 0 };
+}
+
+function DiffView({ before, after }) {
+  const { rows, same } = diffRows(String(before), String(after));
+  if (same) return <p className="hint">No change: the proposed result is identical to the current file, so there is nothing to accept.</p>;
+  return <div className="diffview">{rows.map(([k, t, n], i) => <div key={i} className={"d" + (k === "+" ? "add" : k === "-" ? "del" : "")}><i>{n}</i><code>{k} {t}</code></div>)}</div>;
+}
+
+// Conversion and AI fixes need a model. This box says whether one is ready and lets you set it up without touching the terminal.
+function AiSetup() {
+  const [st, setSt] = useState(null), [prov, setProv] = useState("gemini"), [key, setKey] = useState(""), [err, setErr] = useState(""), [open, setOpen] = useState(false);
+  useEffect(() => { api("/api/ai").then(setSt).catch(() => {}); }, []);
+  const save = (e) => { e.preventDefault(); setErr("");
+    api("/api/ai", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider: prov, key }) }).then((r) => { setSt(r); setKey(""); setOpen(false); }).catch((x) => setErr(x.message)); };
+  if (!st) return null;
+  return <div className="aibox">
+    <p><b>AI model:</b> {st.ready ? `ready (${st.provider})` : "not set up yet"} <button type="button" className="quiet" onClick={() => setOpen(!open)}>{st.ready ? "Change" : "Set up"}</button></p>
+    {!st.ready && open && <p className="hint">{st.message} Conversion cannot run until this is done.</p>}
+    {open && <form onSubmit={save}>
+      <select aria-label="AI provider" value={prov} onChange={(e) => setProv(e.target.value)}>{[["gemini", "Google Gemini (free key)"], ["groq", "Groq (free key)"], ["anthropic", "Claude (Anthropic key)"], ["ollama", "Local Ollama (no key)"]].map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+      {prov !== "ollama" && <input type="password" aria-label="API key" placeholder="Paste API key" value={key} onChange={(e) => setKey(e.target.value)} />}
+      <button disabled={prov !== "ollama" && !key.trim()}>Save and test</button></form>}
+    {err && <p className="bad">{err}</p>}</div>;
 }
 
 function App() {
@@ -50,7 +151,7 @@ function App() {
   const [question, setQuestion] = useState(""), [view, setView] = useState("calls");
   const [group, setGroup] = useState(""), [depth, setDepth] = useState(99), [mini, setMini] = useState(null), [chart, setChart] = useState(null);
   const [lang, setLang] = useState("all"), [slim, setSlim] = useState(false), [detail, setDetail] = useState("statement"), [revs, setRevs] = useState("HEAD~1"), [stdin, setStdin] = useState(""), [repo, setRepo] = useState(""), latest = useRef({});
-  const [tab, setTab] = useState("load"), [menu, setMenu] = useState(false), [problems, setProblems] = useState([]), [review, setReview] = useState(null), [busy, setBusy] = useState("");
+  const [tab, setTab] = useState("load"), [menu, setMenu] = useState(false), [full, setFull] = useState(false), [problems, setProblems] = useState([]), [review, setReview] = useState(null), [focus, setFocus] = useState(null), [busy, setBusy] = useState("");
   const [theme, setTheme] = useState(localStorage.getItem("atlas-theme") || "dark"), [steps, setSteps] = useState([]), [sim, setSim] = useState(null);
   const [flowText, setFlowText] = useState(""), [rulesText, setRulesText] = useState(""), [comments, setComments] = useState({}), [note, setNote] = useState("");
   const [views, setViews] = useState(() => JSON.parse(localStorage.getItem("views") || "{}"));
@@ -61,8 +162,23 @@ function App() {
   latest.current = { data, node };
   const folder = (n) => n.file.includes("/") ? n.file.slice(0, n.file.lastIndexOf("/")) : "(root)";
   const run = (promise, then) => promise.then(then).catch((e) => setMessage(e.message));
-  const open = (d) => { select(null); setChart(null); setGroup(""); setView(d.nodes.length <= 60 ? "calls" : new Set(d.nodes.map(folder)).size > 1 ? "groups" : "files"); setData(d); setMessage(`${d.files} files, ${d.lines} lines, ${d.nodes.length} nodes. ${d.errors.join("; ")}`);
-    setReview(null); setSteps([]); setSim(null); run(api("/api/problems"), setProblems); run(api("/api/convert/targets"), setTargets); };
+  const open = (d) => { select(null); setChart(null); setGroup(""); setView(d.nodes.length <= 60 ? "calls" : new Set(d.nodes.map(folder)).size > 1 ? "groups" : "files"); setData(d); setMessage(`${d.files} files, ${d.lines} lines, ${d.nodes.length} parts found. ${d.errors.join("; ")}`);
+    setReview(null); setSteps([]); setSim(null); setFocus(null); run(api("/api/problems"), setProblems); run(api("/api/convert/targets"), setTargets); };
+  const opened = (d) => { open(d); setTab("files"); };
+  const openFile = (f) => { setFocus(null); setReview(null); setMessage(""); select(f); };
+  const connections = (f) => { setFocus(f); setLang("all"); setView("files"); };
+  // One picture with a flowchart for every function in the file.
+  const fileFlow = (f) => {
+    const parts = data.nodes.filter((n) => n.file === f && ["function", "paragraph"].includes(n.kind));
+    Promise.all(parts.map((p) => api(`/api/flow?id=${encodeURIComponent(p.id)}&level=${detail}`).catch(() => null))).then((all) => {
+      const merged = { nodes: [], edges: [] };
+      all.forEach((c, i) => { if (!c) return;
+        merged.nodes.push(...c.nodes.map((n) => ({ ...n, id: `${i}:${n.id}` })));
+        merged.edges.push(...c.edges.map((e) => ({ ...e, source: `${i}:${e.source}`, target: `${i}:${e.target}` }))); });
+      if (!merged.nodes.length) return setMessage("No flowchart for this file. Flowcharts work for Python, Java, COBOL, Fortran and SQL functions.");
+      setMessage(""); select(f); setChart(merged); setView("flow");
+    });
+  };
   const jumpTo = (file, line) => { goto.current = line; if (selected === file) reveal(); else select(file); };
   const post = (url, body) => api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const fix = (p) => { setBusy("Checking fix..."); run(post("/api/fix", p).finally(() => setBusy("")), (r) => setReview({ ...r, title: `Fix: ${p.message}`, kind: "fix" })); };
@@ -78,14 +194,19 @@ function App() {
     all.difference(keep.union(keep.edgesWith(keep))).addClass("dim");
   };
 
-  useEffect(() => { run(api("/api/sample"), open); }, []);
-
   useEffect(() => {
     if (!data || (view === "flow" && !chart)) return;
     const flowing = view === "flow", arch = view === "architecture", grouped = view === "groups";
     let nodes = flowing ? chart.nodes : data.nodes.filter((n) => (lang === "all" || n.lang === lang) &&
       (view === "files" ? n.kind === "file" : arch || n.kind !== "file" || n.file.match(/\.(cpy|inc)$/)));
     if (slim && !flowing) nodes = nodes.filter((n) => !(n.kind === "function" && n.end - n.line < 3 && !data.edges.some((e) => e.source === n.id && e.type !== "contains") && data.edges.filter((e) => e.target === n.id && e.type !== "contains").length < 2));
+    if (focus && view === "files") {
+      const fileOf = Object.fromEntries(data.nodes.map((n) => [n.id, n.file])), near = new Set([focus]);
+      data.edges.filter((e) => e.type !== "contains").forEach((e) => {
+        if (fileOf[e.source] === focus) near.add(fileOf[e.target]);
+        if (fileOf[e.target] === focus) near.add(fileOf[e.source]); });
+      nodes = nodes.filter((n) => near.has(n.file));
+    }
     let edges = flowing ? chart.edges : data.edges.filter((e) => e.type !== "contains");
     const alias = {};
     const clustered = view === "clusters";
@@ -117,7 +238,7 @@ function App() {
       layout: { name: "preset" },
       style: [
         { selector: "node", style: { label: "data(name)", shape: "round-rectangle", "font-family": "JetBrains Mono, monospace", "font-size": 11, "text-valign": "center", color: "#142130", "background-color": theme === "light" ? "#fff" : "#F4EDE0", "border-width": 1.5, "border-color": theme === "light" ? "#14213040" : "#F4EDE0", width: (n) => Math.min(280, Math.max(56, String(n.data("name")).length * 7 + 22)), height: view === "hotspots" ? "data(weight)" : 34, "text-max-width": 260, "text-wrap": "ellipsis" } },
-        { selector: ":parent", style: { "background-opacity": 0.08, "text-valign": "top", color: theme === "light" ? "#142130" : "#F4EDE0" } },
+        { selector: ":parent", style: { padding: GROUP_PAD, "background-opacity": 0.08, "text-valign": "top", color: theme === "light" ? "#142130" : "#F4EDE0" } },
         { selector: 'node[kind = "table"]', style: { shape: "barrel" } },
         { selector: 'node[kind = "stmt"]', style: { shape: "round-rectangle" } },
         { selector: 'node[kind = "if"], node[kind = "loop"]', style: { shape: "diamond", width: 46, height: 46 } },
@@ -126,7 +247,7 @@ function App() {
         { selector: 'node[kind = "io"]', style: { shape: "rhomboid" } },
         
         ...(flowing ? [{ selector: "node", style: FLOW_STYLE }] : []),
-        { selector: "edge", style: { width: 1.5, label: "data(type)", "font-size": 8, "min-zoomed-font-size": 9, color: "#8b8f94", "line-color": "#8b8f94", "target-arrow-color": "#8b8f94", "curve-style": flowing ? "taxi" : "bezier", "taxi-direction": "downward", "target-arrow-shape": "triangle" } },
+        { selector: "edge", style: { width: 1.5, label: "data(type)", "font-size": 8, "min-zoomed-font-size": 9, color: "#8b8f94", "text-background-color": theme === "light" ? "#F4EDE0" : "#142130", "text-background-opacity": 0.9, "text-background-padding": 2, "line-color": "#8b8f94", "target-arrow-color": "#8b8f94", "curve-style": flowing ? "taxi" : "bezier", "taxi-direction": "downward", "target-arrow-shape": "triangle" } },
         ...(crowded ? [{ selector: "edge", style: { opacity: 0.25, label: "" } }] : []),
         { selector: 'edge[confidence = "low"]', style: { "line-style": "dashed", "line-color": "#FF6B58", "target-arrow-color": "#FF6B58" } },
         { selector: ".dim", style: { opacity: 0.15 } },
@@ -141,7 +262,7 @@ function App() {
       const tables = cy.current.nodes('[kind = "table"]');
       cy.current.elements().difference(tables.union(tables.predecessors())).remove();
       }
-    arrange(cy.current, flowing ? "TB" : "LR");
+    arrange(cy.current);
     cy.current.on("tap", "node", (e) => {
       const id = e.target.id();
       if (id.startsWith("dir:")) setGroup(id.slice(4));
@@ -158,7 +279,7 @@ function App() {
     };
     draw(); cy.current.on("pan zoom", draw);
     return () => cy.current.destroy();
-  }, [data, view, lang, group, chart, theme, slim]);
+  }, [data, view, lang, group, chart, theme, slim, focus]);
 
   useEffect(() => {
     if (!node) { setSource(""); return; }
@@ -180,17 +301,16 @@ function App() {
   };
   useEffect(reveal, [source]);
 
-  const track = (ed) => ed.onDidChangeCursorPosition((e) => {
-    if (e.source === "api" || e.reason !== 3) return;
-    const { data, node } = latest.current, line = e.position.lineNumber;
+  const pick = (line) => {
+    const { data, node } = latest.current;
     const hit = data.nodes.filter((n) => n.file === node?.file && n.line <= line && n.end >= line)
       .sort((a, b) => a.end - a.line - (b.end - b.line))[0];
     if (hit && cy.current) { cy.current.elements().unselect(); cy.current.getElementById(hit.id).select(); }
-  });
+  };
   const save = () => cy.current && Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([cy.current.svg({ full: true, bg: theme === "light" ? "#fff" : "#142130" })], { type: "image/svg+xml" })), download: "codeatlas.svg" }).click();
   const github = (e) => {
     e.preventDefault(); setMessage("Downloading repository...");
-    run(api("/api/github", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: repo }) }), open);
+    run(api("/api/github", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: repo }) }), opened);
   };
   const flow = (id, level = detail) => run(api(`/api/flow?id=${encodeURIComponent(id)}&level=${level}`), (r) => { select(id); setChart(r); setView("flow"); });
   const explain = () => run(api(`/api/summary?id=${encodeURIComponent(selected)}`), (r) => setMessage(r.answer));
@@ -202,9 +322,9 @@ function App() {
   const report = () => setMessage(`Cycles:\n${data.report.cycles.map((c) => c.join(" > ")).join("\n") || "none"}\n\nNo caller found (may be entry points):\n${data.report.uncalled.join("\n") || "none"}`);
   const uploadFolder = (list) => {
     const body = new FormData(); [...list].filter((f) => !/(^|\/)(node_modules|venv|target)\//.test(f.webkitRelativePath)).forEach((f) => body.append("files", f, f.webkitRelativePath));
-    setMessage("Analyzing..."); run(api("/api/upload-folder", { method: "POST", body }), open);
+    setMessage("Analyzing..."); run(api("/api/upload-folder", { method: "POST", body }), opened);
   };
-  const go = (k) => { setTab(k); setMenu(false); setMessage(""); setReview(null); };
+  const go = (k) => { if (!data && k !== "load") return; setTab(k); setMenu(false); setMessage(""); setReview(null); };
   const ask = (e) => {
     e.preventDefault();
     run(api("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, node: selected }) }),
@@ -216,6 +336,7 @@ function App() {
     highlight(found ? found.map((n) => n.id()) : []);
   };
 
+  useEffect(() => { window.dispatchEvent(new Event("resize")); }, [full]); // let the map re-measure after it is shown again
   useEffect(() => { document.body.className = theme; localStorage.setItem("atlas-theme", theme); }, [theme]);
   useEffect(() => { // restore a shared link: #view=calls&node=...
     const h = new URLSearchParams(location.hash.slice(1));
@@ -243,7 +364,7 @@ function App() {
     const doc = new jsPDF({ orientation: W > H ? "landscape" : "portrait", unit: "pt", format: [W + 40, H + 40] });
     doc.addImage(src, "JPEG", 20, 20, W, H);
     doc.save("codeatlas.pdf"); };
-  const baseline = () => run(post("/api/baseline", {}), (r) => setMessage(`Baseline saved (${r.saved} nodes). Load the newer version, then press Compare.`));
+  const baseline = () => run(post("/api/baseline", {}), (r) => setMessage(`Baseline saved (${r.saved} nodes). Load the newer version, then press Compare with remembered.`));
   const compare = () => run(api("/api/diff"), (r) => { mark("added", r.added_nodes, r.added_edges);
     setMessage(`Added nodes (green): ${r.added_nodes.length}\nAdded links: ${r.added_edges.length}\nRemoved nodes:\n${r.removed_nodes.join("\n") || "none"}\nRemoved links:\n${r.removed_edges.map((e) => e.join(" -> ")).join("\n") || "none"}`); });
   const drift = (file) => file && file.text().then((text) => run(post("/api/drift", { text }), (r) => { mark("bad", [], r.only_in_code); setTab("ask");
@@ -267,35 +388,37 @@ function App() {
   const at = STEPS.findIndex(([k]) => k === tab);
   const need = (text) => !node && <p className="hint">{text} Click a box on the map first.</p>;
   return (
-    <main>
+    <main className={full ? "full" : ""}>
       <header>
         <button className="burger" aria-label="Menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>☰</button>
         <h1><svg width="26" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true" stroke="currentColor" strokeWidth="1.5"><circle cx="14" cy="14" r="11.5" strokeOpacity=".45" /><path d="M14 9L9 17M14 9l5 8M10 18.5h8" /><circle cx="14" cy="6.5" r="2.5" fill="currentColor" /><circle cx="7.5" cy="18.5" r="2.5" fill="currentColor" /><circle cx="20.5" cy="18.5" r="2.5" fill="currentColor" /></svg>CodeAtlas<span className="brand-badge">CODERED’26</span></h1>
         <span className="crumb">{node ? `${node.file} / ${node.name}` : data ? `${data.files} files, ${data.lines} lines` : ""}</span>
+        <button className="quiet" aria-pressed={full} onClick={() => setFull(!full)}>{full ? "Show map" : "Hide map"}</button>
         <button className="quiet" onClick={() => setTheme(theme === "light" ? "dark" : "light")}>{theme === "light" ? "Dark" : "Light"}</button>
       </header>
       {menu && <div className="shade" onClick={() => setMenu(false)} />}
       <nav className={"drawer" + (menu ? " open" : "")} aria-label="Steps">
-        <ol>{STEPS.map(([k, l]) => <li key={k}><button aria-current={tab === k} onClick={() => go(k)}>{l}{k === "problems" && ` (${problems.length})`}</button></li>)}</ol>
+        <ol>{STEPS.map(([k, l]) => <li key={k}><button aria-current={tab === k} disabled={!data && k !== "load"} onClick={() => go(k)}>{l}{k === "problems" && ` (${problems.length})`}</button></li>)}</ol>
       </nav>
       <section>
-        <div className="bar">
-          <div className="pills" role="group" aria-label="Zoom level">{[["groups", "System"], ["files", "Module"], ["calls", "Function"]].map(([k, l]) => <button key={k} aria-pressed={view === k} onClick={() => { setGroup(""); setView(k); }}>{l}</button>)}</div>
+        <div className={"bar" + (data ? "" : " off")}>
+          <div className="pills" role="group" aria-label="Zoom level">{[["groups", "Folders"], ["files", "Files"], ["calls", "Functions"]].map(([k, l]) => <button key={k} aria-pressed={view === k} onClick={() => { setFocus(null); setGroup(""); setView(k); }}>{l}</button>)}</div>
           <select aria-label="View" value={view} onChange={(e) => setView(e.target.value)}>
-            <option value="groups">Folders</option><option value="files">Files</option><option value="calls">Functions</option><option value="architecture">Architecture</option><option value="data">Data to tables</option><option value="hotspots">Hotspots</option><option value="clusters">Clusters</option><option value="flow" disabled={!chart}>Flowchart</option>
+            <option value="groups">Folders</option><option value="files">Files</option><option value="calls">Functions</option><option value="architecture">App layers</option><option value="data">Database use</option><option value="hotspots">Busiest parts</option><option value="clusters">Related groups</option><option value="flow" disabled={!chart}>Flowchart</option>
           </select>
           <input aria-label="Search nodes" placeholder="Search the map" onChange={(e) => search(e.target.value)} />
           <button className="quiet" onClick={() => { cy.current?.fit(undefined, 30); highlight([]); }}>Fit</button>
         </div>
-        <div className="crumbs" aria-label="Breadcrumbs">
+        <div className={"crumbs" + (data ? "" : " off")} aria-label="Breadcrumbs">
           <button onClick={() => { setGroup(""); select(null); setView("groups"); }}>Application</button>
           {node && <><span>/</span><button onClick={() => { setGroup(folder(node)); setView("groups"); }}>{folder(node)}</button><span>/</span><button onClick={() => { select(node.file); setView("files"); }}>{node.file.split("/").pop()}</button></>}
           {node && node.id !== node.file && <><span>/</span><button onClick={() => setView("calls")}>{node.name}</button>{["function", "paragraph"].includes(node.kind) && <button onClick={() => flow(node.id)}>/ statements</button>}</>}
           {node && <span className="badge">{node.level}</span>}
         </div>
         <div className="chart"><div ref={box} className="graph" />
+          {!data && <div className="empty"><h3>No project open</h3><p>Choose your project folder, or paste a GitHub link, in the panel on the right. The map and all other steps unlock once a project is open.</p></div>}
           {view !== "flow" && data && <div className="legend" aria-label="Filter by language">{Object.keys(COLORS).filter((l) => data.nodes.some((n) => n.lang === l)).map((l) =>
-            <button key={l} aria-pressed={lang === l} onClick={() => setLang(lang === l ? "all" : l)}><i style={{ background: COLORS[l] }} />{l}</button>)}</div>}
+            <button key={l} aria-pressed={lang === l} onClick={() => setLang(lang === l ? "all" : l)}><i style={{ background: COLORS[l] }} />{l} ({FULL.includes(l) ? "full" : "basic"})</button>)}</div>}
         </div>
         {mini && <svg className="mini" aria-label="Minimap" onClick={jump} viewBox={`${mini.all.x1} ${mini.all.y1} ${mini.all.w} ${mini.all.h}`} preserveAspectRatio="none">
           <image href={mini.src} x={mini.all.x1} y={mini.all.y1} width={mini.all.w} height={mini.all.h} preserveAspectRatio="none" />
@@ -305,64 +428,82 @@ function App() {
       <aside>
         <h2>{STEPS[at][1].split(" ").slice(0, -1).join(" ")} <em>{STEPS[at][1].split(" ").pop()}</em></h2>
         <div className="panel">
+          <nav className="steps" aria-label="All tools">{STEPS.map(([k, l]) => <button key={k} className="quiet" aria-pressed={tab === k} disabled={!data && k !== "load"} onClick={() => go(k)}>{l}</button>)}</nav>
+          {tab === "load" && !data && <p className="hint">Start here: choose your project folder, or paste a GitHub link.</p>}
           {busy && <p role="status">{busy}</p>}
           {tab === "load" && <>
             <label>Folder<input type="file" webkitdirectory="" onChange={(e) => uploadFolder(e.target.files)} /></label>
             <form onSubmit={github}><input aria-label="GitHub URL" placeholder="https://github.com/owner/repo" value={repo} onChange={(e) => setRepo(e.target.value)} /><button>Import</button></form>
-            <button className="quiet" onClick={() => run(api("/api/sample"), open)}>Use the sample project</button></>}
+</>}
+          {tab === "files" && data && !review && <>
+            <button className="quiet" onClick={() => { setFocus(null); setView("files"); }}>Show how all files connect</button>
+            {node && node.id === node.file && <div className="filebox">
+              <p><b>{node.file}</b></p>
+              <div className="row"><button onClick={() => fileFlow(node.file)}>Flow of this file</button><button onClick={() => connections(node.file)}>Its connections</button></div>
+              {langTargets.length ? <><AiSetup /><form onSubmit={(e) => { e.preventDefault(); convert(); }}>
+                <select aria-label="Target language" value={target} onChange={(e) => setTarget(e.target.value)}><option value="">Convert to...</option>{langTargets.map((t) => <option key={t}>{t}</option>)}</select><button disabled={!langTargets.includes(target)}>Convert</button></form></> : <p className="hint">No conversion for this file type.</p>}
+              <ul className="list">{problems.filter((p) => p.file === node.file).length === 0 && <li>No mistakes found in this file.</li>}
+                {problems.filter((p) => p.file === node.file).map((p, i) => <li key={i} className={p.severity} onClick={() => jumpTo(p.file, p.line)}><b>Line {p.line}</b>{p.severity !== "info" && <button onClick={(e) => { e.stopPropagation(); fix(p); }}>Fix</button>}<span>{p.message}. {p.fix}</span></li>)}</ul>
+              {focus && <ul className="list">{data.edges.filter((e) => e.type !== "contains" && (e.source.split("::")[0] === focus) !== (e.target.split("::")[0] === focus)).map((e, i) => <li key={i} onClick={() => jumpTo(e.file, e.line)}><b>{e.source.split("::")[0]} → {e.target.split("::")[0]}</b><span>{e.reason}</span><code>{e.file}, line {e.line}</code></li>)}</ul>}
+            </div>}
+            {[...new Set(data.nodes.filter((n) => n.kind === "file").map(folder))].sort().map((dir) => <details key={dir} open>
+              <summary>{dir}</summary>
+              {data.nodes.filter((n) => n.kind === "file" && folder(n) === dir).map((f) => { const count = problems.filter((p) => p.file === f.file).length;
+                return <button key={f.id} className="quiet file" aria-pressed={selected === f.id} onClick={() => openFile(f.id)}><span>{f.file.split("/").pop()}</span>{count > 0 && <small>{count} to check</small>}</button>; })}
+            </details>)}</>}
           {tab === "map" && <>
             <p className="hint">Click a box to open its source. Double-click a function for its flowchart.</p>
             <label>Language<select value={lang} onChange={(e) => setLang(e.target.value)}>{["all", ...Object.keys(COLORS)].map((l) => <option key={l}>{l}</option>)}</select></label>
-            <label>Highlight depth<select value={depth} onChange={(e) => setDepth(+e.target.value)}>{[1, 2, 3, 99].map((d) => <option key={d} value={d}>{d === 99 ? "All" : d}</option>)}</select></label>
+            <label>How far to highlight<select value={depth} onChange={(e) => setDepth(+e.target.value)}>{[1, 2, 3, 99].map((d) => <option key={d} value={d}>{d === 99 ? "All" : d}</option>)}</select></label>
             <div className="row"><input id="slim" type="checkbox" checked={slim} onChange={(e) => setSlim(e.target.checked)} /><label htmlFor="slim">Hide small helpers</label></div>
-            <div className="row"><button disabled={!selected} onClick={explain}>Explain selection</button><button disabled={!data} onClick={report}>Cycles and dead code</button></div></>}
+            <div className="row"><button disabled={!selected} onClick={explain}>Explain selection</button><button disabled={!data} onClick={report}>Find loops and unused code</button></div></>}
           {tab === "ask" && <>
             <form onSubmit={ask}><input aria-label="Question" placeholder="What breaks if I change INTEREST?" value={question} onChange={(e) => setQuestion(e.target.value)} /><button>Ask</button></form>
-            <div className="row">{steps.length > 1 && <button onClick={play}>Play trace ({steps.length} steps)</button>}<button disabled={!selected} onClick={business}>Business rules</button></div></>}
+            <div className="row">{steps.length > 1 && <button onClick={play}>Play trace ({steps.length} steps)</button>}<button disabled={!selected} onClick={business}>Explain the rules in plain words</button></div></>}
           {tab === "links" && <>{need("Shows why code is connected.")}
-            <ul className="list">{links.map((e) => <li key={e.id} onClick={() => jumpTo(e.file, e.line)}><b>{nameOf(e.source)} to {nameOf(e.target)}</b><span className={"conf " + e.confidence}>{e.confidence}</span><span>{e.reason}</span><code>{e.file}:{e.line} {e.snippet}</code></li>)}</ul>
+            <ul className="list">{links.map((e) => <li key={e.id} onClick={() => jumpTo(e.file, e.line)}><b>{nameOf(e.source)} <em>{VERB[e.type] || e.type}</em> {nameOf(e.target)}</b><span className={"conf " + e.confidence}>{SURE[e.confidence] || e.confidence}</span><span>{e.reason}</span><code>{e.file}:{e.line} {e.snippet}</code></li>)}</ul>
             {node && <><form onSubmit={comment}><input aria-label="Comment" placeholder={`Comment on ${node.name}`} value={note} onChange={(e) => setNote(e.target.value)} /><button>Add</button></form>
               {(comments[node.id] || []).map((c, i) => <p key={i} className="comment">{c}</p>)}</>}</>}
           {tab === "problems" && !review && <>
-            <ul className="list">{problems.length === 0 && <li>No problems found.</li>}{problems.map((p, i) => <li key={i} className={p.severity} onClick={() => jumpTo(p.file, p.line)}><b>{p.file}:{p.line}</b>{p.severity !== "info" && <button onClick={(e) => { e.stopPropagation(); fix(p); }}>Fix</button>}<span>{p.message}. {p.fix}</span></li>)}</ul>
+            <ul className="list">{problems.length === 0 && <li>No problems found.</li>}{problems.map((p, i) => <li key={i} className={p.severity} onClick={() => jumpTo(p.file, p.line)}><b>{p.file}, line {p.line}</b>{p.severity !== "info" && <button onClick={(e) => { e.stopPropagation(); fix(p); }}>Fix</button>}<span>{p.message}. {p.fix}</span></li>)}</ul>
             <form onSubmit={(e) => { e.preventDefault(); applyRules(); }}><textarea aria-label="Architecture rules" rows={2} placeholder="Architecture rule, e.g. api -> db" value={rulesText} onChange={(e) => setRulesText(e.target.value)} /><button>Check rules</button></form></>}
           {tab === "impact" && <>{need("Shows what a change would break.")}
-            <button disabled={!selected} onClick={simulate}>Simulate a change</button>
+            <button disabled={!selected} onClick={simulate}>Show what would break</button>
             {sim && <><p>Tests to run: {sim.tests.join(", ") || "none found"}</p><ul className="list">{sim.items.map((x) => <li key={x.id} onClick={() => jumpTo(x.file, x.line)}><span>{x.name}</span><b>risk {x.risk}</b><small>{x.file}:{x.line}</small></li>)}</ul>
-              <button className="quiet" onClick={() => navigator.clipboard?.writeText(sim.summary)}>Copy pull-request summary</button></>}</>}
+              <button className="quiet" onClick={() => navigator.clipboard?.writeText(sim.summary)}>Copy summary</button></>}</>}
           {tab === "flow" && <>
-            <label>Detail<select value={detail} onChange={(e) => { setDetail(e.target.value); if (view === "flow" && selected) flow(selected, e.target.value); }}><option value="business">Business</option><option value="logic">Logic</option><option value="statement">Statement</option></select></label>
+            <label>Detail<select value={detail} onChange={(e) => { setDetail(e.target.value); if (view === "flow" && selected) flow(selected, e.target.value); }}><option value="business">Short</option><option value="logic">Normal</option><option value="statement">Every line</option></select></label>
             <button disabled={!["function", "paragraph"].includes(node?.kind)} onClick={() => flow(selected)}>Draw flowchart of selection</button>
             {view === "flow" && <div className="row"><button onClick={pdf}>Download PDF</button><button onClick={jpg}>Download JPG</button></div>}
             <form onSubmit={(e) => { e.preventDefault(); drawText(); }}><textarea aria-label="Describe a process" rows={5} placeholder={"Or describe steps, one per line:\nread order\nif amount > 1000\n  ask manager\nend"} value={flowText} onChange={(e) => setFlowText(e.target.value)} /><button disabled={!flowText.trim()}>Draw</button></form>
             {view === "flow" && chart && <button onClick={toCode}>Turn flowchart into code</button>}</>}
-          {tab === "convert" && !review && <>{need("Converts one file.")}
+          {tab === "convert" && !review && <>{need("Converts one file.")}<AiSetup />
             {node && (langTargets.length === 0 ? <p>No conversion for {node.lang} yet.</p> : <form onSubmit={(e) => { e.preventDefault(); convert(); }}>
               <select aria-label="Target language" value={target} onChange={(e) => setTarget(e.target.value)}><option value="">Convert {node.file} to</option>{langTargets.map((t) => <option key={t}>{t}</option>)}</select><button disabled={!langTargets.includes(target)}>Convert</button></form>)}
-            <div className="row">{["java", "python", "go", "rust", "csharp", "kotlin"].map((t) => <button key={t} className="quiet" onClick={() => { setBusy("Converting folder..."); fetch("/api/convert-all", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: t }) })
+            <div className="row">{[...new Set((data?.nodes || []).filter((n) => n.kind === "file").flatMap((n) => targets.targets[n.lang] || []))].map((t) => <button key={t} className="quiet" onClick={() => { setBusy("Converting folder..."); fetch("/api/convert-all", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: t }) })
               .then(async (r) => { if (!r.ok) throw new Error((await r.json()).detail); Object.assign(document.createElement("a"), { href: URL.createObjectURL(await r.blob()), download: `converted-${t}.zip` }).click(); })
               .catch((e) => setMessage(e.message)).finally(() => setBusy("")); }}>All to {t}</button>)}</div>
             <p className="hint">Convert in this order: {targets.order.join(", ")}</p></>}
           {tab === "export" && <>
             <div className="row"><button onClick={png}>PNG</button><button onClick={jpg}>JPG</button><button onClick={save}>SVG</button><button onClick={pdf}>PDF</button>
-              <a href="/api/export">Interactive HTML</a><a href="/api/doc">Markdown</a><a href="/api/export/mermaid">Mermaid</a><a href="/api/export/plantuml">PlantUML</a><a href="/api/download">Project with fixes</a></div>
+              <a href="/api/export">Interactive HTML</a><a href="/api/doc">Written report</a><a href="/api/export/mermaid">Diagram code (Mermaid)</a><a href="/api/export/plantuml">Diagram code (PlantUML)</a><a href="/api/download">Project with fixes</a></div>
             <div className="row"><button className="quiet" onClick={saveView}>Save view</button><button className="quiet" onClick={share}>Copy link</button>
               <select aria-label="Saved views" value="" onChange={(e) => loadView(e.target.value)}><option value="">Saved views</option>{Object.keys(views).map((v) => <option key={v}>{v}</option>)}</select></div>
-            <div className="row"><button className="quiet" onClick={baseline}>Save baseline</button><button className="quiet" onClick={compare}>Compare with baseline</button></div>
+            <div className="row"><button className="quiet" onClick={baseline}>Remember this version</button><button className="quiet" onClick={compare}>Compare with remembered</button></div>
             <form onSubmit={(e) => { e.preventDefault(); run(api(`/api/git-diff?old=${encodeURIComponent(revs)}`), (r) => { mark("added", r.added_nodes, r.added_edges); setMessage(`Since ${revs}\nAdded:\n${r.added_nodes.join("\n") || "none"}\nRemoved:\n${r.removed_nodes.join("\n") || "none"}`); }); }}><input aria-label="Older Git revision" value={revs} onChange={(e) => setRevs(e.target.value)} /><button>Compare Git versions</button></form>
             <label>Check an old diagram<input type="file" accept=".mmd,.md,.txt" onChange={(e) => drift(e.target.files[0])} /></label></>}
           {review && <div className="review">
             <p><b>{review.title}</b> <span className={"badge " + (review.verified ? "ok" : review.verified === false ? "bad" : "")}>{review.verified ? `Passes ${review.checker}` : review.verified === false ? `Fails ${review.checker}` : "Not compiler-checked"}</span></p>
-            <DiffEditor height="260px" theme={theme === "light" ? "vs" : "vs-dark"} original={review.before} modified={review.after} options={{ readOnly: true, renderSideBySide: false }} />
+            <DiffView before={review.before} after={review.after} />
             {review.notes?.length > 0 && <ul>{review.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
             {review.verified === false && <pre>{review.log}</pre>}
             {review.kind === "convert" && node && <><textarea aria-label="Test input" placeholder="Test input (optional)" value={stdin} onChange={(e) => setStdin(e.target.value)} />
-              <button onClick={() => confirm("This runs the original and converted code on your computer. Continue?") && run(post("/api/behave", { file: node.file, name: review.file, code: review.after, stdin }), (r) => setMessage(`${r.match ? "Outputs match" : r.match === false ? "Outputs differ" : "Could not run"}\nOriginal:\n${r.original}\nConverted:\n${r.converted}`))}>Run behaviour test</button></>}
-            <div className="row">{review.kind === "fix" ? <button onClick={accept}>Accept</button> : <button onClick={saveConverted}>Download {review.file}</button>}<button className="quiet" onClick={() => setReview(null)}>{review.kind === "fix" ? "Reject" : "Close"}</button></div></div>}
+              <button onClick={() => confirm("This runs the original and converted code on your computer. Continue?") && run(post("/api/behave", { file: node.file, name: review.file, code: review.after, stdin }), (r) => setMessage(`${r.match ? "Outputs match" : r.match === false ? "Outputs differ" : "Could not run"}\nOriginal:\n${r.original}\nConverted:\n${r.converted}`))}>Check both give the same output</button></>}
+            <div className="row">{review.kind === "fix" ? <button disabled={review.before === review.after} onClick={accept}>Accept</button> : <button onClick={saveConverted}>Download {review.file}</button>}<button className="quiet" onClick={() => setReview(null)}>{review.kind === "fix" ? "Reject" : "Close"}</button></div></div>}
           {message && <pre aria-live="polite">{message}</pre>}
         </div>
-        {node && !review && <div className="code"><small>{node.file}:{node.line}</small><Editor height="100%" theme={theme === "light" ? "vs" : "vs-dark"} path={node.file} value={source} options={{ readOnly: true, minimap: { enabled: false }, automaticLayout: true }} onMount={(ed) => { editor.current = ed; track(ed); reveal(); }} /></div>}
-        <footer><button className="quiet" disabled={at === 0} onClick={() => go(STEPS[at - 1][0])}>Back</button><span className="route" aria-label={`Step ${at + 1} of ${STEPS.length}`}>{STEPS.map(([k, l], i) => <button key={k} title={l} aria-label={l} className={i <= at ? "done" : ""} aria-current={i === at} onClick={() => go(k)} />)}</span><button disabled={at === STEPS.length - 1} onClick={() => go(STEPS[at + 1][0])}>Next</button></footer>
+        {node && !review && <div className="code"><small>{node.file}:{node.line}</small><CodeView key={node.file} value={source} ed={editor} onReady={reveal} onPick={pick} /></div>}
+        <footer><button className="quiet" disabled={at === 0} onClick={() => go(STEPS[at - 1][0])}>Back</button><span className="route" aria-label={`Step ${at + 1} of ${STEPS.length}`}>{STEPS.map(([k, l], i) => <button key={k} title={l} aria-label={l} className={i <= at ? "done" : ""} aria-current={i === at} disabled={!data && k !== "load"} onClick={() => go(k)} />)}</span><button disabled={at === STEPS.length - 1 || !data} onClick={() => go(STEPS[at + 1][0])}>Next</button></footer>
       </aside>
     </main>
   );

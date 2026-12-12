@@ -65,7 +65,7 @@ def check_text(file, text):
     cmd = next((c for c in CHECKERS.get(ext, []) if shutil.which(c[0])), None)
     if not cmd: return (True if ext == ".py" else None), probs, "No checker installed for " + ext, "python" if ext == ".py" else None
     with tempfile.TemporaryDirectory() as tmp:
-        p = Path(tmp, name); p.write_text(text)
+        p = Path(tmp, name); p.write_text(text, encoding="utf-8")
         try: r = subprocess.run([a.replace("{tmp}", tmp) for a in cmd] + [str(p)], capture_output=True, text=True, timeout=60, cwd=tmp)
         except subprocess.TimeoutExpired: return None, probs, "checker timed out", cmd[0]
         log = (r.stdout + r.stderr).replace(str(p), file).replace(tmp + "/", "")
@@ -82,12 +82,17 @@ def find(g, src, compilers=True):
                                         "message": "Dependency cycle: " + " > ".join(g.nodes[x]["name"] for x in c), "fix": "Break the cycle with an interface or by moving shared code"})
     for i in rep["uncalled"]:
         n = g.nodes[i]
-        if n["name"].lower() not in ("main", "__init__") and not n.get("route") and not n["name"].endswith("-PARA"):
+        is_test = bool(re.search(r"(^|/)(tests?/|test_)|_test\.|\.spec\.|Tests?\.", n["file"])) or re.match(r"test|Test", n["name"])
+        is_dunder = n["name"].startswith("__") and n["name"].endswith("__")   # __init__, __str__: called by the language itself
+        if n["name"].lower() not in ("main",) and not (is_test or is_dunder) and not n.get("route") and not n["name"].endswith("-PARA"):
             out.append({"file": n["file"], "line": n["line"], "severity": "info", "rule": "dead-code", "message": f"No caller found for {n['name']} (may be an entry point)", "fix": "Delete it if it is really unused"})
     for i, n in g.nodes(data=True):
         if n["kind"] in ("function", "paragraph") and n["lang"] in ("python", "java", "cobol", "fortran"):
-            try: un = cfg(n, src[n["file"]])["unreachable"]
+            try: chart = cfg(n, src[n["file"]])
             except Exception: continue
+            un, leaving = chart["unreachable"], {e["source"] for e in chart["edges"]}
+            out += [{"file": n["file"], "line": x["line"], "severity": "warning", "rule": "dead-end", "message": f"A step in {n['name']} leads nowhere", "fix": "Connect it to the next step"}
+                    for x in chart["nodes"] if x["id"] not in leaving and x["kind"] not in ("end", "return")]
             out += [{"file": n["file"], "line": l, "severity": "warning", "rule": "unreachable", "message": f"Statement in {n['name']} can never run", "fix": "Delete it or fix the missing branch"} for l in un]
     everything = "\n".join(src.values()).upper()
     for f, t in src.items():
@@ -96,7 +101,7 @@ def find(g, src, compilers=True):
                 if m[1].upper() != "FILLER" and len(re.findall(rf"(?<![\w-]){re.escape(m[1].upper())}(?![\w-])", everything)) == 1:
                     out.append({"file": f, "line": t[:m.start(1)].count("\n") + 1, "severity": "info", "rule": "unused-data", "message": f"{m[1]} is declared but never used", "fix": "Remove it if no external program needs it"})
         if f.endswith((".java", ".js", ".ts", ".cs", ".cpp", ".c")):
-            for m in re.finditer(r"while\s*\(\s*true\s*\)", t):
+            for m in re.finditer(r"while\s*\(\s*true\s*\)|for\s*\(\s*;\s*;\s*\)", t):
                 if not re.search(r"\b(break|return|throw|exit)\b", t[m.end():m.end() + 600]):
                     out.append({"file": f, "line": t[:m.start()].count("\n") + 1, "severity": "warning", "rule": "infinite-loop", "message": "Loop may have no exit", "fix": "Add an exit condition"})
     for i, n in g.nodes(data=True):

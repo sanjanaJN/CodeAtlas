@@ -1,0 +1,1 @@
+       01 ACCT-BAL PIC 9(7)V99.

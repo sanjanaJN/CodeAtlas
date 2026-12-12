@@ -1,11 +1,12 @@
 import io, zipfile
 from fastapi.testclient import TestClient
 from app.main import app
+from conftest import open_shop
 
 c = TestClient(app)
 
 def test_features():
-    assert c.get("/api/sample").json()["errors"] == []
+    assert open_shop(c)["errors"] == []
     flow = c.post("/api/ask", json={"question": "flow from create_order to ACCOUNTS"}).json()
     assert flow["highlight"][-1] == "db/schema.sql::ACCOUNTS"
     assert c.get("/api/flow", params={"id": "legacy/INTEREST.cbl::MAIN-PARA"}).json()["nodes"]
@@ -23,7 +24,7 @@ def test_upload_rest_and_fortran():
     assert ("c.py::load", "s.py::rates") in pairs and ("m.f90::m", "m.f90::sub1") in pairs
 
 def test_flow_summary_doc():
-    c.get("/api/sample")
+    open_shop(c)
     assert len(c.get("/api/flow", params={"id": "api/orders.py::bill"}).json()["nodes"]) == 3
     assert "Billing" not in c.get("/api/summary", params={"id": "legacy/INTEREST.cbl::CALC-PARA"}).json()["answer"]
     assert c.get("/api/doc").text.startswith("# Architecture")
@@ -35,8 +36,8 @@ def test_branches():
     assert {"yes", "no"} <= {e["type"] for e in r["edges"]}
 
 def test_evidence_problems_fix():
-    c.get("/api/sample")
-    e = [x for x in c.get("/api/sample").json()["edges"] if x["type"] == "uses"][0]
+    open_shop(c)
+    e = [x for x in open_shop(c)["edges"] if x["type"] == "uses"][0]
     assert e["line"] and e["snippet"] and e["confidence"] in ("high", "medium", "low")
     probs = c.get("/api/problems", params={"compilers": False}).json()
     rules = {p["rule"] for p in probs}
@@ -59,7 +60,7 @@ def test_more_languages_and_unreachable():
     assert any(p["rule"] == "unreachable" for p in c.get("/api/problems", params={"compilers": False}).json())
 
 def test_extra_features():
-    c.get("/api/sample")
+    open_shop(c)
     c.post("/api/baseline")
     assert c.get("/api/diff").json()["added_nodes"] == []
     v = c.post("/api/rules", json={"rules": ["api -> services"]}).json()
@@ -86,3 +87,9 @@ def test_shared_and_jcl():
     pairs = {(e["source"], e["target"]) for e in r["edges"]}
     assert ("w.py::w", "dataset:out.dat") in pairs and ("r.py::r", "env:RATE") in pairs
     assert ("job.jcl::STEP1", "PAYROLL.cbl::PAYROLL") in pairs
+
+def test_nothing_is_preloaded():
+    from app.main import state
+    state.clear()
+    assert c.get("/api/problems").status_code == 400
+    assert c.get("/api/source", params={"file": "x"}).status_code == 400

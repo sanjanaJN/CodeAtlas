@@ -1,8 +1,9 @@
 # CodeAtlas
 Needs Python 3.10+ and internet. Windows: double-click start.bat. Mac/Linux: sh start.sh. Open http://localhost:8000 (refresh if it opens early).
-Optional AI: set ANTHROPIC_API_KEY first.
+AI (needed for Convert and some Fixes): open the Convert code step and use the AI box. Paste a free Google Gemini or Groq key, a Claude key, or choose local Ollama. The key is tested on save and kept in memory only. Environment variables (ANTHROPIC_API_KEY, GEMINI_API_KEY, GROQ_API_KEY) still work.
 Editing the UI (needs Node): cd frontend && npm install && npm run build
 Tests: cd backend && python -m pytest
+How to use: 1) Open project: pick a folder or paste a public GitHub link. Every other step stays greyed out until a project is open. 2) Follow the steps in the right-hand panel in order, or jump to any step.
 Limits: links are matched by name; control flow treats switch/EVALUATE as plain statements and does not draw exception paths.
 
 ## New in this version
@@ -29,4 +30,4 @@ Limits: links are matched by name; control flow treats switch/EVALUATE as plain 
 - **PDF export** with jsPDF. **WebGL rendering** with Sigma.js and graphology for graphs over 1,500 nodes. **Level-of-detail** rendering (edges hidden while panning, labels hidden when zoomed out).
 - **Incremental analysis**: parse results are cached in SQLite by file hash (`CACHE_DB`, default `~/.codeatlas-cache.sqlite`).
 - **Saved views, shareable links** (`#view=…&node=…`), **comments on nodes**, and a **dark/light theme**.
-- **Golden accuracy test**: `pytest -s tests/test_golden.py` prints precision and recall against hand-checked edges (the sample project scores 1.00 / 1.00). Add more projects under `tests/golden/`.
+- **Golden accuracy test**: `pytest -s tests/test_golden.py` prints precision and recall against hand-checked edges (the test fixture `backend/tests/fixtures/shop` scores 1.00 / 1.00). Add more projects under `tests/golden/`. This fixture is test data only; the app itself ships with no sample project.

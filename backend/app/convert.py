@@ -4,10 +4,10 @@ from pathlib import Path
 from . import ai
 from .problems import check_text
 
-EXT = {"java": ".java", "python": ".py", "go": ".go", "rust": ".rs", "csharp": ".cs", "kotlin": ".kt", "typescript": ".ts", "sql": ".sql"}
+EXT = {"javascript": ".js", "java": ".java", "python": ".py", "go": ".go", "rust": ".rs", "csharp": ".cs", "kotlin": ".kt", "typescript": ".ts", "sql": ".sql"}
 TARGETS = {"cobol": ["java", "python"], "fortran": ["python", "rust"], "basic": ["python"], "pli": ["java"], "pascal": ["go"],
-           "vb6": ["csharp"], "python": ["java", "go"], "java": ["kotlin", "python"], "sql": ["sql"], "javascript": ["typescript"],
-           "typescript": ["go", "python"], "csharp": ["java", "kotlin"], "cpp": ["rust"], "go": ["rust"], "rust": ["go"],
+           "vb6": ["csharp"], "python": ["java", "go"], "java": ["kotlin", "python"], "sql": ["sql"], "javascript": ["typescript", "python", "java", "go"],
+           "typescript": ["javascript", "python", "java", "go"], "csharp": ["java", "kotlin"], "cpp": ["rust"], "go": ["rust"], "rust": ["go"],
            "kotlin": ["java"], "modula2": ["go"]}
 RULES = """Rules:
 - Keep every name recognisable (CALC-PARA -> calcPara / calc_para).

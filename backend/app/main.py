@@ -2,7 +2,7 @@ import difflib, io, json, os, re, shutil, subprocess, tempfile, urllib.request, 
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from . import ai, behave, extras, graph, problems
@@ -10,8 +10,13 @@ from .convert import TARGETS, convert as convert_file
 from .flow import cfg
 
 app = FastAPI(title="CodeAtlas")
-SAMPLE = Path(os.getenv("SAMPLE_DIR", Path(__file__).parents[2] / "samples/shop"))
 state = {}
+
+@app.exception_handler(Exception)
+async def explain_errors(request: Request, exc: Exception):
+    """Show the real reason in the app instead of a generic "Is the backend running?"."""
+    import traceback; traceback.print_exc()
+    return JSONResponse({"detail": f"Server error in {request.url.path}: {type(exc).__name__}: {exc}"}, status_code=500)
 
 def load(root):
     state["g"], state["src"], errors = graph.build(root)
@@ -19,11 +24,8 @@ def load(root):
             "files": len(state["src"]), "lines": sum(len(t.splitlines()) for t in state["src"].values())}
 
 def current():
-    if "g" not in state: load(SAMPLE)
+    if "g" not in state: raise HTTPException(400, "No project is open yet. Choose a folder or paste a GitHub link first.")
     return state["g"]
-
-@app.get("/api/sample")
-def sample(): return load(SAMPLE)
 
 def load_zip(stream):
     with tempfile.TemporaryDirectory() as tmp:
@@ -210,7 +212,7 @@ def fix(p: Problem):
     if after is None:
         try: after = ai.code_block(ai.complete("You fix one problem in a file. Return the whole corrected file in one code block. Change nothing else.",
                                                f"File {p.file}, line {p.line}: {p.message}\n```\n{before}\n```"))
-        except RuntimeError as e: raise HTTPException(503, str(e))
+        except Exception as e: raise HTTPException(503, f"AI request failed: {e}")
         how = "ai"
     ok, left, log, tool = problems.check_text(p.file, after)
     diff = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True), p.file, p.file))
@@ -222,13 +224,35 @@ class Accept(BaseModel):
 
 def reload_sources():
     with tempfile.TemporaryDirectory() as tmp:
-        for f, t in state["src"].items(): Path(tmp, f).parent.mkdir(parents=True, exist_ok=True); Path(tmp, f).write_text(t)
+        for f, t in state["src"].items(): Path(tmp, f).parent.mkdir(parents=True, exist_ok=True); Path(tmp, f).write_text(t, encoding="utf-8")
         return load(tmp)
 
 @app.post("/api/fix/accept")
 def accept(a: Accept):
     current(); state["src"][a.file] = a.text
     return reload_sources()
+
+class AiConfig(BaseModel):
+    provider: str
+    key: str = ""
+
+@app.get("/api/ai")
+def ai_status(): return ai.status()
+
+@app.post("/api/ai")
+def ai_setup(c: AiConfig):
+    """Save the AI provider and key (memory only), then make one tiny request to prove it works."""
+    if c.provider not in (*ai.HOSTED, "anthropic", "ollama"): raise HTTPException(400, "Unknown AI provider")
+    if c.provider != "ollama" and not c.key.strip(): raise HTTPException(400, "Paste an API key")
+    ai.CONFIG.clear(); ai.CONFIG.update(provider=c.provider, key=c.key.strip())
+    try: ai.complete("Reply with the single word OK.", "ping")
+    except Exception as e:
+        ai.CONFIG.clear(); raise HTTPException(400, f"That did not work: {e}")
+    return ai.status()
+
+def need_ai():
+    st = ai.status()
+    if not st["ready"]: raise HTTPException(400, st["message"] + " Open the AI box, paste the key and press Save and test first.")
 
 class Convert(BaseModel):
     file: str
@@ -243,8 +267,9 @@ def convert(c: Convert):
     if c.file not in state["src"]: raise HTTPException(404, "Unknown file")
     lang = g.nodes[c.file]["lang"]
     if c.target not in TARGETS.get(lang, []): raise HTTPException(400, f"{lang} converts to: {', '.join(TARGETS.get(lang, [])) or 'nothing yet'}")
+    need_ai()
     try: return convert_file(c.file, state["src"][c.file], lang, c.target)
-    except RuntimeError as e: raise HTTPException(503, str(e))
+    except Exception as e: raise HTTPException(503, f"AI request failed: {e}")
 
 @app.get("/api/export/{fmt}", response_class=PlainTextResponse)
 def export_text(fmt: str):
@@ -268,10 +293,11 @@ def convert_all(c: Target):
     g, b, report = current(), io.BytesIO(), []
     files = [f for f in graph.file_order(g) if c.target in TARGETS.get(g.nodes[f]["lang"], [])][:30]
     if not files: raise HTTPException(400, f"No files can be converted to {c.target}")
+    need_ai()
     with zipfile.ZipFile(b, "w") as z:
         for f in files:
             try: r = convert_file(f, state["src"][f], g.nodes[f]["lang"], c.target)
-            except RuntimeError as e: raise HTTPException(503, str(e))
+            except Exception as e: raise HTTPException(503, f"AI request failed: {e}")
             z.writestr(str(Path(f).parent / r["file"]), r["code"]); report.append(f"{f} -> {r['file']}: {r['review']}")
         z.writestr("REPORT.txt", "\n".join(report))
     return Response(b.getvalue(), media_type="application/zip")

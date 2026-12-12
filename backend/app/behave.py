@@ -5,7 +5,7 @@ from pathlib import Path
 def run(name, code, stdin):
     ext = Path(name).suffix.lower()
     with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp, Path(name).name); src.write_text(code); exe = str(Path(tmp, "out.exe"))
+        src = Path(tmp, Path(name).name); src.write_text(code, encoding="utf-8"); exe = str(Path(tmp, "out.exe"))
         steps = {".py": [[sys.executable, str(src)]], ".java": [["java", str(src)]],
                  ".cbl": [["cobc", "-x", "-o", exe, str(src)], [exe]], ".cob": [["cobc", "-x", "-o", exe, str(src)], [exe]],
                  ".f90": [["gfortran", "-o", exe, str(src)], [exe]], ".f": [["gfortran", "-o", exe, str(src)], [exe]]}.get(ext)

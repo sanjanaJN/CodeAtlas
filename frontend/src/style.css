@@ -75,3 +75,37 @@ input[type=file]{border:1px dashed #FF6B5866;border-radius:16px;background:#FF6B
 .drawer li:not(:last-child)::after{border-color:var(--line)}.drawer button[aria-current="true"]{background:var(--accent);color:#142130}
 .route button{padding:0}
 @media(max-width:800px){.brand-badge,.crumb{display:none}}
+
+.steps { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.steps button { font-size: 12px; padding: 6px 10px; }
+.steps button[aria-pressed="true"] { background: #FF6B58; color: #142130; }
+
+details { margin: 8px 0; }
+summary { cursor: pointer; font-weight: 600; }
+button.file { display: flex; justify-content: space-between; width: 100%; margin: 4px 0; text-align: left; }
+button.file[aria-pressed="true"] { border-color: #FF6B58; }
+.filebox { border: 1px solid #FF6B58; border-radius: 12px; padding: 10px; margin: 10px 0; }
+
+/* Language filter sits above the map instead of floating over it, so it never covers boxes. */
+.chart{flex-direction:column}.legend{position:static;order:-1;padding:10px 12px 4px}
+
+/* Nothing is preloaded: until a project is open the map tools are greyed out and the map says what to do. */
+.off{opacity:.4;pointer-events:none}
+.empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;gap:6px;pointer-events:none}
+.empty h3{margin:0;font-size:20px}.empty p{margin:0;max-width:380px;opacity:.75}
+.steps button:disabled,.drawer button:disabled,.route button:disabled{opacity:.35;cursor:not-allowed}
+
+.aibox{border:1px dashed var(--line);border-radius:12px;padding:10px;margin:8px 0}.aibox p{margin:4px 0}.aibox form{display:flex;flex-direction:column;gap:6px;margin-top:6px}.aibox .bad{color:#FF6B58}
+
+/* Built-in code and diff viewers (no outside downloads) */
+.codeview,.diffview{font:12px/1.55 "JetBrains Mono",monospace;overflow:auto;position:relative}
+.codeview{flex:1;min-height:0}.diffview{max-height:340px;border:1px solid var(--line);border-radius:8px}
+.codeview>div,.diffview>div{display:flex;white-space:pre}
+.codeview i,.diffview i{flex:0 0 44px;text-align:right;padding-right:10px;opacity:.45;font-style:normal;user-select:none}
+.codeview>div{cursor:pointer}.codeview>div:hover{background:var(--soft)}.codeview>div.on{background:#FF6B5833}
+.diffview .dadd{background:#16A34A33}.diffview .ddel{background:#DC262633}
+
+main.full{grid-template-columns:minmax(0,1fr)}main.full section{display:none}main.full aside{border-left:0;grid-column:1/-1}main.full .panel{max-width:960px;width:100%;margin:0 auto;box-sizing:border-box}
+@media(max-width:800px){main.full aside{height:auto;min-height:90vh}}
+
+.list b em{font-style:normal;color:var(--accent)}.conf.high{color:#22C55E;opacity:1}.conf.medium{color:#EAB308;opacity:1}.conf.low{color:#F97316;opacity:1}

@@ -11,25 +11,43 @@ def node(path, name, kind, lang, start, end):
     return {"id": f"{path}::{name}", "name": name, "kind": kind, "lang": lang,
             "file": path, "line": start, "end": end}
 
+def unique_id(n, taken):
+    """Two classes in one file can both have `save`. The first keeps `file::save`; the next gets `file::Class.save`,
+    so a call is never drawn to the wrong class. Overloads inside one class stay one node."""
+    owner = n.pop("_owner", "")
+    first = taken.setdefault(n["id"], owner)
+    if first != owner:
+        n["id"] = f'{n["file"]}::{owner.split("::")[-1]}.{n["name"]}'
+        taken.setdefault(n["id"], owner)
+    return n
+
 def file_node(path, text, lang):
     n = node(path, Path(path).name, "file", lang, 1, len(text.splitlines()) or 1)
     n["id"] = path
     return n
 
 def python(path, text):
-    nodes, refs = [file_node(path, text, "python")], []
+    nodes, refs, taken = [file_node(path, text, "python")], [], {}
     def walk(item, owner):
         if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             kind = "class" if isinstance(item, ast.ClassDef) else "function"
-            n = node(path, item.name, kind, "python", item.lineno, item.end_lineno)
-            nodes.append(n); refs.append((owner, n["id"], "contains")); owner = n["id"]
+            n = node(path, item.name, kind, "python", item.lineno, item.end_lineno); n["_owner"] = owner
+            unique_id(n, taken); nodes.append(n); refs.append((owner, n["id"], "contains")); owner = n["id"]
             refs.extend((owner, b.id, "inherits") for b in getattr(item, "bases", []) if isinstance(b, ast.Name))
             for d in item.decorator_list:
                 if isinstance(d, ast.Call) and getattr(d.func, "attr", "") in ("get", "post", "put", "delete", "route") and d.args and isinstance(d.args[0], ast.Constant):
                     n["route"] = d.args[0].value
         elif isinstance(item, ast.Call):
-            name = getattr(item.func, "id", getattr(item.func, "attr", None))
-            if name: refs.append((owner, name, "calls"))
+            f = item.func
+            if isinstance(f, ast.Name): refs.append((owner, f.id, "calls"))
+            elif isinstance(f, ast.Attribute):  # keep who it is called on: "svc.find", "os.environ.get"
+                try: recv = ast.unparse(f.value)
+                except Exception: recv = ""
+                refs.append((owner, f"{recv[:80]}.{f.attr}" if recv else f.attr, "method"))
+        elif isinstance(item, ast.Import):
+            for a in item.names: refs.append((owner, f"{a.asname or a.name.split('.')[0]}|{a.name if a.asname else a.name.split('.')[0]}|", "imports"))
+        elif isinstance(item, ast.ImportFrom):
+            for a in item.names: refs.append((owner, f"{a.asname or a.name}|{'.' * item.level}{item.module or ''}|{a.name}", "imports"))
         elif isinstance(item, ast.Constant) and isinstance(item.value, str):
             refs.append((owner, item.value, "string"))
             refs.extend((owner, t, "uses") for t in SQL_USE.findall(item.value))
@@ -38,19 +56,20 @@ def python(path, text):
     return nodes, refs
 
 def java(path, text):
-    nodes, refs = [file_node(path, text, "java")], []
+    nodes, refs, taken = [file_node(path, text, "java")], [], {}
     tree = Parser(Language(tree_sitter_java.language())).parse(text.encode())
     def walk(t, owner):
-        if t.type in ("class_declaration", "interface_declaration", "method_declaration"):
+        if t.type in ("class_declaration", "interface_declaration", "enum_declaration", "record_declaration", "method_declaration"):
             name = t.child_by_field_name("name").text.decode()
             kind = "class" if t.type != "method_declaration" else "function"
-            n = node(path, name, kind, "java", t.start_point[0] + 1, t.end_point[0] + 1)
-            nodes.append(n); refs.append((owner, n["id"], "contains")); owner = n["id"]
+            n = node(path, name, kind, "java", t.start_point[0] + 1, t.end_point[0] + 1); n["_owner"] = owner
+            unique_id(n, taken); nodes.append(n); refs.append((owner, n["id"], "contains")); owner = n["id"]
             for c in t.named_children:
                 if c.type in ("superclass", "super_interfaces"):
                     refs.extend((owner, x, "inherits") for x in re.findall(r"[A-Z]\w*", c.text.decode()))
         elif t.type == "method_invocation":
-            refs.append((owner, t.child_by_field_name("name").text.decode(), "calls"))
+            name, obj = t.child_by_field_name("name").text.decode(), t.child_by_field_name("object")
+            refs.append((owner, f"{obj.text.decode()[:80]}.{name}", "method") if obj is not None else (owner, name, "calls"))
         elif t.type == "string_literal":
             s = t.text.decode()[1:-1]
             refs.append((owner, s, "string"))

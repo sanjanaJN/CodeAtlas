@@ -13,6 +13,6 @@ def score(project, golden):
 
 def test_shop_precision_recall():
     root = Path(__file__).parents[2]
-    p, r, diff = score(root / "samples/shop", Path(__file__).parent / "golden/shop.json")
+    p, r, diff = score(Path(__file__).parent / "fixtures/shop", Path(__file__).parent / "golden/shop.json")
     print(f"\nshop sample: precision {p:.2f}, recall {r:.2f}, mismatches {sorted(diff)}")
     assert p >= 0.9 and r >= 0.9, diff
