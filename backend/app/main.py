@@ -1,10 +1,10 @@
-import difflib, io, json, os, re, tempfile, urllib.request, zipfile
+import difflib, io, json, os, re, shutil, subprocess, tempfile, urllib.request, zipfile
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from . import ai, extras, graph, problems
+from . import ai, behave, extras, graph, problems
 from .convert import TARGETS, convert as convert_file
 from .flow import cfg
 
@@ -33,10 +33,22 @@ def load_zip(stream):
                 z.extractall(tmp)
         except zipfile.BadZipFile:
             raise HTTPException(400, "Upload a .zip of your project folder")
+        git = next((p for p in Path(tmp).rglob(".git") if p.is_dir()), None)
+        state.pop("git", None)
+        if git:
+            state["git"] = tempfile.mkdtemp()
+            shutil.copytree(git, state["git"], dirs_exist_ok=True)
         return load(tmp)
 
 @app.post("/api/upload")
 def upload(file: UploadFile): return load_zip(file.file)
+
+@app.post("/api/upload-folder")
+def upload_folder(files: list[UploadFile]):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        for f in files: z.writestr(f.filename, f.file.read())
+    return load_zip(b)
 
 class Repo(BaseModel):
     url: str
@@ -54,11 +66,11 @@ def github(repo: Repo):
     return load_zip(io.BytesIO(data))
 
 @app.get("/api/flow")
-def flow(id: str):
+def flow(id: str, level: str = "statement"):
     g = current()
     if id not in g or g.nodes[id]["kind"] not in ("function", "paragraph"):
         raise HTTPException(400, "Select a function or COBOL paragraph first")
-    return cfg(g.nodes[id], state["src"][g.nodes[id]["file"]])
+    return cfg(g.nodes[id], state["src"][g.nodes[id]["file"]], level)
 
 @app.get("/api/summary")
 def summary(id: str):
@@ -152,7 +164,7 @@ def export():
     els = [{"data": x} for x in data["nodes"] + data["edges"]]
     blob = json.dumps(els).replace("<", "\\u003c")
     page = ('<!doctype html><meta charset="utf-8"><title>CodeAtlas map</title>'
-            '<script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.2/cytoscape.min.js"></script>'
+            '<script>' + (Path(__file__).parent / 'cytoscape.min.js').read_text() + '</script>'
             '<div id="c" style="height:95vh"></div><script>cytoscape({container:document.getElementById("c"),'
             f'elements:{blob},layout:{{name:"cose"}},style:[{{selector:"node",style:{{label:"data(name)"}}}},'
             '{selector:"edge",style:{"curve-style":"bezier","target-arrow-shape":"triangle"}}]})</script>')
@@ -241,6 +253,46 @@ def download():
         for f, t in state["src"].items(): z.writestr(f, t)
     from fastapi.responses import Response
     return Response(b.getvalue(), media_type="application/zip", headers={"Content-Disposition": "attachment; filename=project-fixed.zip"})
+
+class Target(BaseModel):
+    target: str
+
+@app.post("/api/convert-all")
+def convert_all(c: Target):
+    g, b, report = current(), io.BytesIO(), []
+    files = [f for f in graph.file_order(g) if c.target in TARGETS.get(g.nodes[f]["lang"], [])][:30]
+    if not files: raise HTTPException(400, f"No files can be converted to {c.target}")
+    with zipfile.ZipFile(b, "w") as z:
+        for f in files:
+            try: r = convert_file(f, state["src"][f], g.nodes[f]["lang"], c.target)
+            except RuntimeError as e: raise HTTPException(503, str(e))
+            z.writestr(str(Path(f).parent / r["file"]), r["code"]); report.append(f"{f} -> {r['file']}: {r['review']}")
+        z.writestr("REPORT.txt", "\n".join(report))
+    return Response(b.getvalue(), media_type="application/zip")
+
+class Behave(BaseModel):
+    file: str
+    name: str
+    code: str
+    stdin: str = ""
+
+@app.post("/api/behave")
+def behaviour(b: Behave):
+    current()
+    if b.file not in state["src"]: raise HTTPException(404, "Unknown file")
+    return behave.compare(b.file, state["src"][b.file], b.name, b.code, b.stdin)
+
+@app.get("/api/git-diff")
+def git_diff(old: str, new: str = "HEAD"):
+    if "git" not in state: raise HTTPException(400, "Upload a zip that includes the .git folder")
+    def snapshot(rev):
+        if not re.fullmatch(r"\w[\w./~^-]*", rev): raise HTTPException(400, "Invalid revision")
+        r = subprocess.run(["git", "--git-dir", state["git"], "archive", "--format=zip", rev], capture_output=True, timeout=60)
+        if r.returncode: raise HTTPException(400, f"Unknown revision {rev}")
+        with tempfile.TemporaryDirectory() as tmp:
+            zipfile.ZipFile(io.BytesIO(r.stdout)).extractall(tmp)
+            return graph.to_json(graph.build(tmp)[0])
+    return extras.arch_diff(snapshot(old), snapshot(new))
 
 class Body(BaseModel):
     text: str = ""

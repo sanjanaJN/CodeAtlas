@@ -10,7 +10,7 @@ from . import graph
 # ---------- incremental analysis cache (SQLite, keyed by file hash) ----------
 DB = Path(os.getenv("CACHE_DB", Path.home() / ".codeatlas-cache.sqlite"))
 def cached_parse(parse, path, text):
-    key = hashlib.sha256(f"{path}\0{text}".encode()).hexdigest()
+    key = hashlib.sha256(f"v2\0{path}\0{text}".encode()).hexdigest()
     with sqlite3.connect(DB) as db:
         db.execute("CREATE TABLE IF NOT EXISTS parse (k TEXT PRIMARY KEY, v TEXT)")
         if row := db.execute("SELECT v FROM parse WHERE k=?", (key,)).fetchone():
@@ -192,3 +192,16 @@ def drift(g, mermaid):
     return {"only_in_doc": sorted(f"{a} -> {b}" for a, b in doc - set(code)),
             "only_in_code": [list(code[k]) for k in sorted(set(code) - doc)],
             "missing_nodes": sorted({x for p in doc for x in p if x not in names})}
+
+# ---------- build dependencies ----------
+BUILD = {"requirements.txt": r"(?m)^([A-Za-z][\w.-]+)", "package.json": r'"([@\w./-]+)"\s*:\s*"[~^]?\d', "pom.xml": r"<artifactId>([^<]+)</artifactId>",
+         "go.mod": r"(?m)^\s+([\w./-]+)\s+v\d", "build.gradle": r"""implementation\s*\(?\s*['"]([^'"]+)"""}
+def link_build(g, root):
+    for f in Path(root).rglob("*"):
+        if f.name not in BUILD or graph.SKIP & set(f.relative_to(root).parts): continue
+        path, text = f.relative_to(root).as_posix(), f.read_text(errors="replace")
+        if path not in g: g.add_node(path, id=path, name=f.name, kind="file", lang="config", file=path, line=1, end=text.count("\n") + 1)
+        for m in re.finditer(BUILD[f.name], text):
+            nid, line = f"pkg:{m[1]}", text[:m.start(1)].count("\n") + 1
+            g.add_node(nid, id=nid, name=m[1], kind="package", lang="config", file=path, line=line, end=line)
+            g.add_edge(path, nid, type="build", reason="build dependency", file=path, line=line, snippet=text.splitlines()[line - 1].strip()[:160], confidence="high")

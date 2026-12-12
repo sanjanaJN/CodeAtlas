@@ -22,9 +22,10 @@ def build(root):
     link_tests(g, sources)
     extras.link_shared(g, sources)
     extras.git_coupling(g, root)
+    extras.link_build(g, root)
     return g, sources, errors
 
-REASONS = {"calls": "calls it", "includes": "includes / imports / COPY", "uses": "reads or writes this table",
+REASONS = {"calls": "calls it", "inherits": "inherits or implements it", "includes": "includes / imports / COPY", "uses": "reads or writes this table",
            "http": "calls this HTTP route", "tests": "test for this code", "possible": "name matches several symbols (unresolved)", "runs": "job or script step runs this program"}
 
 def evidence(g, sources, src, needle):
@@ -72,7 +73,7 @@ def link(g, refs, sources):
                 if t != src: add_link(g, sources, src, t, "possible", target, "low")
         if len(found) == 1 and found[0] != src:
             t = found[0]
-            if g.nodes[t]["kind"] == "class":  # running a class means running its main
+            if g.nodes[t]["kind"] == "class" and kind != "inherits":  # running a class means running its main
                 main = f"{g.nodes[t]['file']}::main"
                 if main in g and main != src: t = main
             add_link(g, sources, src, t, "calls" if kind == "string" else kind, target, "medium" if kind == "string" else "high")
@@ -91,8 +92,13 @@ def report(g):
             "uncalled": [i for i, n in g.nodes(data=True)
                          if n["kind"] in ("function", "paragraph") and not (i in d and d.in_degree(i))]}
 
+def level(lang):
+    return "Deep" if lang in ("cobol", "fortran", "python", "java", "sql") else "Inferred" if lang in ("algol", "simula", "smalltalk", "modula2") else "Structural"
+
 def to_json(g):
-    return {"nodes": list(dict(g.nodes[i]) for i in g),
+    groups = nx.community.louvain_communities(nx.Graph(deps(g)), seed=1)
+    cluster = {i: k for k, c in enumerate(groups, 1) for i in c}
+    return {"nodes": [{**g.nodes[i], "level": level(g.nodes[i]["lang"]), "cluster": cluster.get(i, 0)} for i in g],
             "edges": [{**d, "id": f"e{k}", "source": a, "target": b}
                       for k, (a, b, d) in enumerate(g.edges(data=True))]}
 

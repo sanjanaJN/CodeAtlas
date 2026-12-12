@@ -3,7 +3,17 @@ import json, os, re, urllib.request
 
 def provider(): return os.getenv("AI_PROVIDER", "anthropic" if os.getenv("ANTHROPIC_API_KEY") and not os.getenv("OLLAMA_URL") else "ollama")
 
+HOSTED = {"gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY", "gemini-3.8-flash"),
+          "groq": ("https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "openai/gpt-oss-20b")}
+
 def complete(system, prompt):
+    if provider() in HOSTED:
+        url, key, model = HOSTED[provider()]
+        body = json.dumps({"model": os.getenv("MODEL", model), "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}).encode()
+        req = urllib.request.Request(url, body, {"Content-Type": "application/json", "Authorization": f"Bearer {os.getenv(key, '')}", "User-Agent": "CodeAtlas"})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r: return json.load(r)["choices"][0]["message"]["content"]
+        except OSError as e: raise RuntimeError(f"{provider()} request failed ({e}). Check {key} and the free-tier limit") from e
     if provider() == "anthropic":
         import anthropic
         r = anthropic.Anthropic().messages.create(model=os.getenv("MODEL", "claude-sonnet-5-5"), max_tokens=8000,

@@ -49,7 +49,7 @@ def pic_vs_column(src):
                     "message": f"COBOL field holds {digits} digits but column {m[1]} in {f} is DECIMAL({m[2]},{m[3]})", "fix": "Widen the column or shrink the PIC"})
     return out
 
-CHECKERS = {".py": [["ruff", "check", "--output-format=concise"]], ".cbl": [["cobc", "-fsyntax-only"]], ".cob": [["cobc", "-fsyntax-only"]],
+CHECKERS = {".py": [["ruff", "check", "--isolated", "--select=E4,E7,E9,F", "--output-format=concise"]], ".cbl": [["cobc", "-fsyntax-only"]], ".cob": [["cobc", "-fsyntax-only"]],
             ".f90": [["gfortran", "-fsyntax-only"]], ".f": [["gfortran", "-fsyntax-only"]], ".java": [["javac", "-d", "{tmp}"]],
             ".c": [["gcc", "-fsyntax-only"]], ".cpp": [["g++", "-fsyntax-only"]], ".js": [["node", "--check"]], ".ts": [["tsc", "--noEmit"]],
             ".go": [["gofmt", "-e"]], ".rs": [["rustc", "--edition=2021", "--emit=metadata", "-o", "{tmp}/x"]], ".pas": [["fpc", "-s"]],
@@ -89,6 +89,25 @@ def find(g, src, compilers=True):
             try: un = cfg(n, src[n["file"]])["unreachable"]
             except Exception: continue
             out += [{"file": n["file"], "line": l, "severity": "warning", "rule": "unreachable", "message": f"Statement in {n['name']} can never run", "fix": "Delete it or fix the missing branch"} for l in un]
+    everything = "\n".join(src.values()).upper()
+    for f, t in src.items():
+        if f.lower().endswith((".cbl", ".cob", ".cpy")):
+            for m in re.finditer(r"^.{0,7}\s*(?:0[1-9]|[1-4]\d|77)\s+([\w-]+)\s+PIC", t, re.M | re.I):
+                if m[1].upper() != "FILLER" and len(re.findall(rf"(?<![\w-]){re.escape(m[1].upper())}(?![\w-])", everything)) == 1:
+                    out.append({"file": f, "line": t[:m.start(1)].count("\n") + 1, "severity": "info", "rule": "unused-data", "message": f"{m[1]} is declared but never used", "fix": "Remove it if no external program needs it"})
+        if f.endswith((".java", ".js", ".ts", ".cs", ".cpp", ".c")):
+            for m in re.finditer(r"while\s*\(\s*true\s*\)", t):
+                if not re.search(r"\b(break|return|throw|exit)\b", t[m.end():m.end() + 600]):
+                    out.append({"file": f, "line": t[:m.start()].count("\n") + 1, "severity": "warning", "rule": "infinite-loop", "message": "Loop may have no exit", "fix": "Add an exit condition"})
+    for i, n in g.nodes(data=True):
+        if n["kind"] in ("function", "paragraph") and n["lang"] in ("python", "java", "cobol", "fortran"):
+            try: score = 1 + sum(x["kind"] in ("if", "loop") for x in cfg(n, src[n["file"]])["nodes"])
+            except Exception: continue
+            if score > 10: out.append({"file": n["file"], "line": n["line"], "severity": "warning", "rule": "complexity", "message": f"{n['name']} has complexity {score}", "fix": "Split it into smaller blocks"})
+    for f, t in src.items():
+        for pat, ok in ((r"(?s)\bEVALUATE\b.*?END-EVALUATE", r"WHEN\s+OTHER"), (r"\bswitch\s*\([^)]*\)\s*\{[^}]*\}", r"\bdefault\b")):
+            for m in re.finditer(pat, t):
+                if not re.search(ok, m[0]): out.append({"file": f, "line": t[:m.start()].count("\n") + 1, "severity": "warning", "rule": "one-sided", "message": "Decision has no fallback branch", "fix": "Add WHEN OTHER or default"})
     seen, order = set(), {"error": 0, "warning": 1, "info": 2}
     out = [p for p in out if (k := (p["file"], p["line"], p["rule"])) not in seen and not seen.add(k)]
     return sorted(out, key=lambda p: (order[p["severity"]], p["file"], p["line"]))

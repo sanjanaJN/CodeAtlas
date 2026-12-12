@@ -23,6 +23,7 @@ def python(path, text):
             kind = "class" if isinstance(item, ast.ClassDef) else "function"
             n = node(path, item.name, kind, "python", item.lineno, item.end_lineno)
             nodes.append(n); refs.append((owner, n["id"], "contains")); owner = n["id"]
+            refs.extend((owner, b.id, "inherits") for b in getattr(item, "bases", []) if isinstance(b, ast.Name))
             for d in item.decorator_list:
                 if isinstance(d, ast.Call) and getattr(d.func, "attr", "") in ("get", "post", "put", "delete", "route") and d.args and isinstance(d.args[0], ast.Constant):
                     n["route"] = d.args[0].value
@@ -40,11 +41,14 @@ def java(path, text):
     nodes, refs = [file_node(path, text, "java")], []
     tree = Parser(Language(tree_sitter_java.language())).parse(text.encode())
     def walk(t, owner):
-        if t.type in ("class_declaration", "method_declaration"):
+        if t.type in ("class_declaration", "interface_declaration", "method_declaration"):
             name = t.child_by_field_name("name").text.decode()
-            kind = "class" if t.type.startswith("class") else "function"
+            kind = "class" if t.type != "method_declaration" else "function"
             n = node(path, name, kind, "java", t.start_point[0] + 1, t.end_point[0] + 1)
             nodes.append(n); refs.append((owner, n["id"], "contains")); owner = n["id"]
+            for c in t.named_children:
+                if c.type in ("superclass", "super_interfaces"):
+                    refs.extend((owner, x, "inherits") for x in re.findall(r"[A-Z]\w*", c.text.decode()))
         elif t.type == "method_invocation":
             refs.append((owner, t.child_by_field_name("name").text.decode(), "calls"))
         elif t.type == "string_literal":
@@ -178,3 +182,7 @@ def shell(path, text):
     return nodes, refs
 
 PARSERS.update({".jcl": jcl, ".sh": shell, ".bat": shell, ".yml": shell, ".yaml": shell, ".cron": shell})
+
+PARSERS[".alg"] = structural("algol", r"\bprocedure\s+(\w+)", flags=re.I)
+PARSERS[".sim"] = structural("simula", r"\b(?:procedure|class)\s+(\w+)", flags=re.I)
+PARSERS[".st"] = structural("smalltalk", r"^(?:\w+>>)?(\w+)(?::[ \t]*\w+)*[ \t]*$", calls=r"\bself\s+(\w+)")

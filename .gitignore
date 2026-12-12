@@ -1,5 +1,13 @@
+
+# Python
 .venv/
-node_modules/
+venv/
 __pycache__/
 .pytest_cache/
+
+# Frontend
+node_modules/
+frontend/dist/
+
+# Environment
 .env
