@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import cytoscape from "cytoscape";
 import Editor, { DiffEditor } from "@monaco-editor/react";
 import svg from "cytoscape-svg";
+import dagre from "cytoscape-dagre";
 import { create } from "zustand";
 import { jsPDF } from "jspdf";
 import { drawLarge } from "./large.js";
@@ -12,6 +13,13 @@ const LARGE = 1500;
 const STEPS = [["load", "Load project"], ["map", "Explore map"], ["ask", "Ask questions"], ["links", "Connections"], ["problems", "Find and fix problems"], ["impact", "Change impact"], ["flow", "Flowcharts"], ["convert", "Convert language"], ["export", "Export and share"]];
 
 cytoscape.use(svg);
+cytoscape.use(dagre);
+
+// Flowchart boxes grow to fit their full text, so labels never spill onto neighbours.
+const decision = (n) => ["if", "loop"].includes(n.data("kind"));
+const textLines = (n) => Math.ceil(String(n.data("name")).length / (decision(n) ? 20 : 30)) || 1;
+const FLOW_STYLE = { "text-wrap": "wrap", "text-overflow-wrap": "anywhere", "text-max-width": (n) => (decision(n) ? 150 : 230),
+  width: (n) => (decision(n) ? 300 : 260), height: (n) => (decision(n) ? 70 + textLines(n) * 28 : 24 + textLines(n) * 15) };
 const useStore = create((set) => ({ selected: null, select: (selected) => set({ selected }) }));
 const COLORS = { cobol: "#F4EDE0", fortran: "#F4EDE0", python: "#F4EDE0", java: "#F4EDE0", sql: "#F4EDE0", javascript: "#F4EDE0", typescript: "#F4EDE0", go: "#F4EDE0", basic: "#F4EDE0", pascal: "#F4EDE0" };
 const api = async (url, options) => {
@@ -19,6 +27,23 @@ const api = async (url, options) => {
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "Is the backend running?");
   return r.json();
 };
+
+// Layered layout: the flow reads in one direction and boxes never share space.
+// Boxes with no connections are lined up in a grid underneath.
+function arrange(cy, direction) {
+  const loose = cy.nodes().filter((n) => !n.isParent() && !n.isChild() && n.degree(false) === 0);
+  const linked = cy.elements().difference(loose);
+  linked.layout({ name: "dagre", rankDir: direction, nodeSep: 40, rankSep: 100, edgeSep: 20, fit: false, animate: false }).run();
+  if (loose.length) {
+    const area = linked.length ? linked.boundingBox() : { x1: 0, y2: 0 };
+    const columns = Math.ceil(Math.sqrt(loose.length / 2)) + 1;
+    loose.sort((a, b) => String(a.data("name")).localeCompare(String(b.data("name"))))
+      .forEach((n, i) => { n.position({ x: area.x1 + 150 + (i % columns) * 300, y: area.y2 + 100 + Math.floor(i / columns) * 60 }); });
+  }
+  cy.fit(undefined, 40);
+  // Too big to read when fitted: start at the beginning at a readable size instead.
+  if (cy.zoom() < 0.6) { const b = cy.elements().boundingBox(); cy.zoom(0.6); cy.pan({ x: 40 - b.x1 * 0.6, y: 40 - b.y1 * 0.6 }); }
+}
 
 function App() {
   const [data, setData] = useState(null), [source, setSource] = useState(""), [message, setMessage] = useState("");
@@ -34,8 +59,9 @@ function App() {
   const box = useRef(), cy = useRef(), editor = useRef();
   const node = data?.nodes.find((n) => n.id === selected);
   latest.current = { data, node };
+  const folder = (n) => n.file.includes("/") ? n.file.slice(0, n.file.lastIndexOf("/")) : "(root)";
   const run = (promise, then) => promise.then(then).catch((e) => setMessage(e.message));
-  const open = (d) => { select(null); setChart(null); setGroup(""); setView("calls"); setData(d); setMessage(`${d.files} files, ${d.lines} lines, ${d.nodes.length} nodes. ${d.errors.join("; ")}`);
+  const open = (d) => { select(null); setChart(null); setGroup(""); setView(d.nodes.length <= 60 ? "calls" : new Set(d.nodes.map(folder)).size > 1 ? "groups" : "files"); setData(d); setMessage(`${d.files} files, ${d.lines} lines, ${d.nodes.length} nodes. ${d.errors.join("; ")}`);
     setReview(null); setSteps([]); setSim(null); run(api("/api/problems"), setProblems); run(api("/api/convert/targets"), setTargets); };
   const jumpTo = (file, line) => { goto.current = line; if (selected === file) reveal(); else select(file); };
   const post = (url, body) => api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -53,8 +79,6 @@ function App() {
   };
 
   useEffect(() => { run(api("/api/sample"), open); }, []);
-
-  const folder = (n) => n.file.includes("/") ? n.file.slice(0, n.file.lastIndexOf("/")) : "(root)";
 
   useEffect(() => {
     if (!data || (view === "flow" && !chart)) return;
@@ -75,8 +99,14 @@ function App() {
     const ids = new Set(nodes.map((n) => n.id)), files = new Set(data.nodes.filter((n) => n.kind === "file").map((n) => n.id));
     edges = edges.map((e, i) => ({ ...e, id: "x" + i, source: alias[e.source] || e.source, target: alias[e.target] || e.target }))
       .filter((e) => ids.has(e.source) && ids.has(e.target) && (flowing || e.source !== e.target));
+    if (!flowing) { // one line per pair of boxes, even when there are many calls between them
+      const pairs = new Map();
+      edges.forEach((e) => { const k = e.source + "\n" + e.target, seen = pairs.get(k); if (!seen || seen.confidence === "low") pairs.set(k, e); });
+      edges = [...pairs.values()];
+    }
     const degree = (id) => edges.filter((e) => e.source === id || e.target === id).length;
     if (!flowing && nodes.length > LARGE) { setMini(null); cy.current = null; return drawLarge(box.current, nodes, edges, select, COLORS); }
+    const crowded = !flowing && edges.length > 80;
     cy.current = cytoscape({
       container: box.current, hideEdgesOnViewport: nodes.length > 500, textureOnViewport: nodes.length > 500,
       elements: [
@@ -84,9 +114,9 @@ function App() {
         ...nodes.map((n) => ({ data: { ...n, weight: view === "hotspots" ? 25 + degree(n.id) * 12 : 30, parent: clustered && n.cluster ? "cluster" + n.cluster : arch && n.id !== n.file && files.has(n.file) ? n.file : undefined } })),
         ...edges.map((e) => ({ data: e })),
       ],
-      layout: { name: flowing || view === "calls" ? "breadthfirst" : "cose", transform: view === "calls" ? (n, p) => ({ x: p.y, y: p.x }) : (n, p) => p, boundingBox: view === "calls" ? { x1: 0, y1: 0, w: 260, h: 780 } : undefined, avoidOverlap: false, directed: true, padding: 50, nodeRepulsion: 12000, idealEdgeLength: 90, nodeDimensionsIncludeLabels: true, animate: false },
+      layout: { name: "preset" },
       style: [
-        { selector: "node", style: { label: "data(name)", shape: "round-rectangle", "font-family": "JetBrains Mono, monospace", "font-size": 11, "text-valign": "center", color: "#142130", "background-color": theme === "light" ? "#fff" : "#F4EDE0", "border-width": 1.5, "border-color": theme === "light" ? "#14213040" : "#F4EDE0", width: (n) => Math.max(56, String(n.data("name")).length * 7 + 22), height: view === "hotspots" ? "data(weight)" : 34, "text-max-width": 260, "text-wrap": "ellipsis" } },
+        { selector: "node", style: { label: "data(name)", shape: "round-rectangle", "font-family": "JetBrains Mono, monospace", "font-size": 11, "text-valign": "center", color: "#142130", "background-color": theme === "light" ? "#fff" : "#F4EDE0", "border-width": 1.5, "border-color": theme === "light" ? "#14213040" : "#F4EDE0", width: (n) => Math.min(280, Math.max(56, String(n.data("name")).length * 7 + 22)), height: view === "hotspots" ? "data(weight)" : 34, "text-max-width": 260, "text-wrap": "ellipsis" } },
         { selector: ":parent", style: { "background-opacity": 0.08, "text-valign": "top", color: theme === "light" ? "#142130" : "#F4EDE0" } },
         { selector: 'node[kind = "table"]', style: { shape: "barrel" } },
         { selector: 'node[kind = "stmt"]', style: { shape: "round-rectangle" } },
@@ -95,7 +125,9 @@ function App() {
         { selector: 'node[kind = "transform"]', style: { shape: "hexagon" } },
         { selector: 'node[kind = "io"]', style: { shape: "rhomboid" } },
         
-        { selector: "edge", style: { width: 1.5, label: "data(type)", "font-size": 8, "min-zoomed-font-size": 9, color: "#8b8f94", "line-color": "#8b8f94", "target-arrow-color": "#8b8f94", "curve-style": "bezier", "target-arrow-shape": "triangle" } },
+        ...(flowing ? [{ selector: "node", style: FLOW_STYLE }] : []),
+        { selector: "edge", style: { width: 1.5, label: "data(type)", "font-size": 8, "min-zoomed-font-size": 9, color: "#8b8f94", "line-color": "#8b8f94", "target-arrow-color": "#8b8f94", "curve-style": flowing ? "taxi" : "bezier", "taxi-direction": "downward", "target-arrow-shape": "triangle" } },
+        ...(crowded ? [{ selector: "edge", style: { opacity: 0.25, label: "" } }] : []),
         { selector: 'edge[confidence = "low"]', style: { "line-style": "dashed", "line-color": "#FF6B58", "target-arrow-color": "#FF6B58" } },
         { selector: ".dim", style: { opacity: 0.15 } },
         { selector: "node.added", style: { "border-width": 3, "border-color": "#16A34A" } },
@@ -108,8 +140,8 @@ function App() {
     if (view === "data") {
       const tables = cy.current.nodes('[kind = "table"]');
       cy.current.elements().difference(tables.union(tables.predecessors())).remove();
-      cy.current.layout({ name: "breadthfirst", directed: true }).run();
-    }
+      }
+    arrange(cy.current, flowing ? "TB" : "LR");
     cy.current.on("tap", "node", (e) => {
       const id = e.target.id();
       if (id.startsWith("dir:")) setGroup(id.slice(4));
@@ -168,12 +200,6 @@ function App() {
     c.pan({ x: c.width() / 2 - x * c.zoom(), y: c.height() / 2 - y * c.zoom() });
   };
   const report = () => setMessage(`Cycles:\n${data.report.cycles.map((c) => c.join(" > ")).join("\n") || "none"}\n\nNo caller found (may be entry points):\n${data.report.uncalled.join("\n") || "none"}`);
-  const upload = (file) => {
-    if (!file) return;
-    setMessage("Analyzing...");
-    const body = new FormData(); body.append("file", file);
-    run(api("/api/upload", { method: "POST", body }), open);
-  };
   const uploadFolder = (list) => {
     const body = new FormData(); [...list].filter((f) => !/(^|\/)(node_modules|venv|target)\//.test(f.webkitRelativePath)).forEach((f) => body.append("files", f, f.webkitRelativePath));
     setMessage("Analyzing..."); run(api("/api/upload-folder", { method: "POST", body }), open);
@@ -204,10 +230,18 @@ function App() {
   const mark = (cls, ids, edges = []) => { if (!cy.current) return; cy.current.elements().removeClass(cls);
     ids.forEach((i) => cy.current.getElementById(i).addClass(cls));
     edges.forEach(([a, b]) => cy.current.edges().filter((e) => e.data("source") === a && e.data("target") === b).addClass(cls)); };
-  const pdf = () => { const c = cy.current; if (!c) return setMessage("PDF export needs the standard (non-WebGL) view");
-    const img = c.png({ full: true, scale: 2, bg: theme === "light" ? "#ffffff" : "#142130" }), bb = c.elements().boundingBox();
-    const doc = new jsPDF({ orientation: bb.w > bb.h ? "landscape" : "portrait", unit: "pt", format: "a4" }), W = doc.internal.pageSize.getWidth() - 40;
-    doc.text(`CodeAtlas: ${view}${node ? " / " + node.name : ""}`, 20, 24); doc.addImage(img, "PNG", 20, 36, W, Math.min(W * bb.h / bb.w, doc.internal.pageSize.getHeight() - 56));
+  // Keeps very large diagrams within what a browser canvas can draw.
+  const picture = () => {
+    const c = cy.current, bb = c.elements().boundingBox(), scale = Math.min(2, 8000 / Math.max(bb.w, bb.h));
+    return { src: c.jpg({ full: true, scale, quality: 0.95, bg: theme === "light" ? "#ffffff" : "#142130" }), w: bb.w * scale, h: bb.h * scale };
+  };
+  const jpg = () => { if (!cy.current) return setMessage("JPG export needs the standard (non-WebGL) view");
+    Object.assign(document.createElement("a"), { href: picture().src, download: "codeatlas.jpg" }).click(); };
+  // One page shaped like the diagram, so nothing is squashed or cut off.
+  const pdf = () => { if (!cy.current) return setMessage("PDF export needs the standard (non-WebGL) view");
+    const { src, w, h } = picture(), k = Math.min(1, 14000 / Math.max(w, h)), W = w * k, H = h * k;
+    const doc = new jsPDF({ orientation: W > H ? "landscape" : "portrait", unit: "pt", format: [W + 40, H + 40] });
+    doc.addImage(src, "JPEG", 20, 20, W, H);
     doc.save("codeatlas.pdf"); };
   const baseline = () => run(post("/api/baseline", {}), (r) => setMessage(`Baseline saved (${r.saved} nodes). Load the newer version, then press Compare.`));
   const compare = () => run(api("/api/diff"), (r) => { mark("added", r.added_nodes, r.added_edges);
@@ -273,7 +307,6 @@ function App() {
         <div className="panel">
           {busy && <p role="status">{busy}</p>}
           {tab === "load" && <>
-            <label>Zip file<input type="file" accept=".zip" onChange={(e) => upload(e.target.files[0])} /></label>
             <label>Folder<input type="file" webkitdirectory="" onChange={(e) => uploadFolder(e.target.files)} /></label>
             <form onSubmit={github}><input aria-label="GitHub URL" placeholder="https://github.com/owner/repo" value={repo} onChange={(e) => setRepo(e.target.value)} /><button>Import</button></form>
             <button className="quiet" onClick={() => run(api("/api/sample"), open)}>Use the sample project</button></>}
@@ -300,6 +333,7 @@ function App() {
           {tab === "flow" && <>
             <label>Detail<select value={detail} onChange={(e) => { setDetail(e.target.value); if (view === "flow" && selected) flow(selected, e.target.value); }}><option value="business">Business</option><option value="logic">Logic</option><option value="statement">Statement</option></select></label>
             <button disabled={!["function", "paragraph"].includes(node?.kind)} onClick={() => flow(selected)}>Draw flowchart of selection</button>
+            {view === "flow" && <div className="row"><button onClick={pdf}>Download PDF</button><button onClick={jpg}>Download JPG</button></div>}
             <form onSubmit={(e) => { e.preventDefault(); drawText(); }}><textarea aria-label="Describe a process" rows={5} placeholder={"Or describe steps, one per line:\nread order\nif amount > 1000\n  ask manager\nend"} value={flowText} onChange={(e) => setFlowText(e.target.value)} /><button disabled={!flowText.trim()}>Draw</button></form>
             {view === "flow" && chart && <button onClick={toCode}>Turn flowchart into code</button>}</>}
           {tab === "convert" && !review && <>{need("Converts one file.")}
@@ -310,7 +344,7 @@ function App() {
               .catch((e) => setMessage(e.message)).finally(() => setBusy("")); }}>All to {t}</button>)}</div>
             <p className="hint">Convert in this order: {targets.order.join(", ")}</p></>}
           {tab === "export" && <>
-            <div className="row"><button onClick={png}>PNG</button><button onClick={save}>SVG</button><button onClick={pdf}>PDF</button>
+            <div className="row"><button onClick={png}>PNG</button><button onClick={jpg}>JPG</button><button onClick={save}>SVG</button><button onClick={pdf}>PDF</button>
               <a href="/api/export">Interactive HTML</a><a href="/api/doc">Markdown</a><a href="/api/export/mermaid">Mermaid</a><a href="/api/export/plantuml">PlantUML</a><a href="/api/download">Project with fixes</a></div>
             <div className="row"><button className="quiet" onClick={saveView}>Save view</button><button className="quiet" onClick={share}>Copy link</button>
               <select aria-label="Saved views" value="" onChange={(e) => loadView(e.target.value)}><option value="">Saved views</option>{Object.keys(views).map((v) => <option key={v}>{v}</option>)}</select></div>

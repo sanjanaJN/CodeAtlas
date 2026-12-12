@@ -1,6 +1,7 @@
 import difflib, io, json, os, re, shutil, subprocess, tempfile, urllib.request, zipfile
 from pathlib import Path
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -44,7 +45,12 @@ def load_zip(stream):
 def upload(file: UploadFile): return load_zip(file.file)
 
 @app.post("/api/upload-folder")
-def upload_folder(files: list[UploadFile]):
+async def upload_folder(request: Request):
+    # the default limit of 1000 files is too low for real project folders
+    files = (await request.form(max_files=20000)).getlist("files")
+    return await run_in_threadpool(load_folder, files)
+
+def load_folder(files):
     b = io.BytesIO()
     with zipfile.ZipFile(b, "w") as z:
         for f in files: z.writestr(f.filename, f.file.read())
@@ -284,7 +290,7 @@ def behaviour(b: Behave):
 
 @app.get("/api/git-diff")
 def git_diff(old: str, new: str = "HEAD"):
-    if "git" not in state: raise HTTPException(400, "Upload a zip that includes the .git folder")
+    if "git" not in state: raise HTTPException(400, "Upload a project folder that includes .git")
     def snapshot(rev):
         if not re.fullmatch(r"\w[\w./~^-]*", rev): raise HTTPException(400, "Invalid revision")
         r = subprocess.run(["git", "--git-dir", state["git"], "archive", "--format=zip", rev], capture_output=True, timeout=60)

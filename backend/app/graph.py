@@ -5,14 +5,14 @@ import networkx as nx
 from .parsers import PARSERS
 from . import extras
 
-SKIP = {".git", "node_modules", "target", "venv", "__pycache__"}
+SKIP = {".git", "node_modules", "target", "venv", ".venv", "__pycache__", "dist", "build"}
 
 def build(root):
     g, refs, sources, errors = nx.DiGraph(), [], {}, []
     root = Path(root)
     for f in sorted(root.rglob("*")):
         parse = PARSERS.get(f.suffix.lower())
-        if not parse or not f.is_file() or SKIP & set(f.relative_to(root).parts): continue
+        if not parse or not f.is_file() or SKIP & set(f.relative_to(root).parts) or f.name.endswith(".min.js"): continue
         path, text = f.relative_to(root).as_posix(), f.read_text(errors="replace")
         try: nodes, found = extras.cached_parse(parse, path, text)
         except Exception as e: errors.append(f"{path}: {e}"); continue
