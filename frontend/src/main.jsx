@@ -186,6 +186,7 @@ function App() {
   const convert = () => { setBusy("Converting and compiling..."); run(post("/api/convert", { file: node.file, target }).finally(() => setBusy("")),
     (r) => setReview({ ...r, before: source, after: r.code, title: `${node.file} to ${r.file}`, kind: "convert" })); };
   const saveConverted = () => Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([review.after])), download: review.file }).click();
+  useEffect(() => { setTarget(""); }, [selected]);
   const highlight = (ids) => {
     if (!cy.current) return;
     const all = cy.current.elements().removeClass("dim");

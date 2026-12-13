@@ -308,8 +308,9 @@ def convert_all(c: Target):
     with zipfile.ZipFile(b, "w") as z:
         for f in files:
             try: r = convert_file(f, state["src"][f], g.nodes[f]["lang"], c.target)
-            except Exception as e: raise HTTPException(503, f"AI request failed: {e}")
+            except Exception as e: report.append(f"{f} -> FAILED: {e}"); continue
             z.writestr(str(Path(f).parent / r["file"]), r["code"]); report.append(f"{f} -> {r['file']}: {r['review']}")
+        if not any("FAILED" not in r for r in report): raise HTTPException(503, "AI request failed for every file: " + "; ".join(report[:3]))
         z.writestr("REPORT.txt", "\n".join(report))
     return Response(b.getvalue(), media_type="application/zip")
 

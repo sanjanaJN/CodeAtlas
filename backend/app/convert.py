@@ -4,11 +4,14 @@ from pathlib import Path
 from . import ai
 from .problems import check_text
 
-EXT = {"javascript": ".js", "java": ".java", "python": ".py", "go": ".go", "rust": ".rs", "csharp": ".cs", "kotlin": ".kt", "typescript": ".ts", "sql": ".sql"}
-TARGETS = {"cobol": ["java", "python"], "fortran": ["python", "rust"], "basic": ["python"], "pli": ["java"], "pascal": ["go"],
-           "vb6": ["csharp"], "python": ["java", "go"], "java": ["kotlin", "python"], "sql": ["sql"], "javascript": ["typescript", "python", "java", "go"],
-           "typescript": ["javascript", "python", "java", "go"], "csharp": ["java", "kotlin"], "cpp": ["rust"], "go": ["rust"], "rust": ["go"],
-           "kotlin": ["java"], "modula2": ["go"]}
+EXT = {"javascript": ".js", "java": ".java", "python": ".py", "go": ".go", "rust": ".rs", "csharp": ".cs", "kotlin": ".kt", "typescript": ".ts", "sql": ".sql",
+       "swift": ".swift", "php": ".php", "ruby": ".rb", "c": ".c", "cpp": ".cpp"}
+# Modern languages can all convert to each other; legacy languages go to a few safe modern targets.
+MODERN = ["java", "python", "go", "rust", "csharp", "kotlin", "typescript", "javascript", "swift"]
+TARGETS = {l: [t for t in MODERN if t != l] for l in ["python", "java", "javascript", "typescript", "csharp", "kotlin", "go", "rust", "cpp", "c", "php", "ruby", "swift"]}
+TARGETS.update({"cobol": ["java", "python", "csharp"], "fortran": ["python", "rust", "cpp", "java"], "basic": ["python", "csharp"], "pli": ["java", "csharp"],
+                "pascal": ["go", "java", "csharp"], "vb6": ["csharp", "java"], "modula2": ["go", "rust"], "algol": ["python", "java"], "simula": ["java", "python"],
+                "smalltalk": ["python", "java"], "sql": ["sql"]})
 RULES = """Rules:
 - Keep every name recognisable (CALC-PARA -> calcPara / calc_para).
 - COBOL COMP-3 and PIC 9(n)V99 become BigDecimal (Java) or Decimal (Python), never float or double.

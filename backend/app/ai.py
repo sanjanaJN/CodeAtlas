@@ -26,7 +26,10 @@ HOSTED = {"gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/ch
 def complete(system, prompt):
     if provider() in HOSTED:
         url, key, model = HOSTED[provider()]
-        body = json.dumps({"model": os.getenv("MODEL", model), "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}).encode()
+        payload = {"model": os.getenv("MODEL", model), "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
+        if provider() == "groq":  # reasoning models spend output tokens on thinking: keep it short and allow a long answer
+            payload.update(max_completion_tokens=int(os.getenv("MAX_OUTPUT_TOKENS", "30000")), reasoning_effort="low")
+        body = json.dumps(payload).encode()
         req = urllib.request.Request(url, body, {"Content-Type": "application/json", "Authorization": f"Bearer {CONFIG.get('key') or os.getenv(key, '')}", "User-Agent": "CodeAtlas"})
         try:
             with urllib.request.urlopen(req, timeout=300) as r: choice = json.load(r)["choices"][0]
