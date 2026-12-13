@@ -321,7 +321,7 @@ function App() {
   };
   const report = () => setMessage(`Cycles:\n${data.report.cycles.map((c) => c.join(" > ")).join("\n") || "none"}\n\nNo caller found (may be entry points):\n${data.report.uncalled.join("\n") || "none"}`);
   const uploadFolder = (list) => {
-    const body = new FormData(); [...list].filter((f) => !/(^|\/)(node_modules|venv|target)\//.test(f.webkitRelativePath)).forEach((f) => body.append("files", f, f.webkitRelativePath));
+    const body = new FormData(); [...list].filter((f) => !/(^|\/)(node_modules|venv|\.venv|\.git)\//.test(f.webkitRelativePath)).forEach((f) => body.append("files", f, f.webkitRelativePath));
     setMessage("Analyzing..."); run(api("/api/upload-folder", { method: "POST", body }), opened);
   };
   const go = (k) => { if (!data && k !== "load") return; setTab(k); setMenu(false); setMessage(""); setReview(null); };

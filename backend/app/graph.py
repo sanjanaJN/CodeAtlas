@@ -6,13 +6,15 @@ from .parsers import PARSERS
 from . import extras
 
 SKIP = {".git", "node_modules", "target", "venv", ".venv", "__pycache__", "dist", "build"}
+HARD_SKIP = {".git", "node_modules", "venv", ".venv", "__pycache__"}  # dependencies and caches: never read
 
-def build(root):
+def build(root, skip=None):
     g, refs, sources, errors = nx.DiGraph(), [], {}, []
     root = Path(root)
+    skip = skip or SKIP
     for f in sorted(root.rglob("*")):
         parse = PARSERS.get(f.suffix.lower())
-        if not parse or not f.is_file() or SKIP & set(f.relative_to(root).parts) or f.name.endswith(".min.js"): continue
+        if not parse or not f.is_file() or skip & set(f.relative_to(root).parts) or f.name.endswith(".min.js"): continue
         path, text = f.relative_to(root).as_posix(), f.read_text(encoding="utf-8", errors="replace")
         try: nodes, found = extras.cached_parse(parse, path, text)
         except Exception as e: errors.append(f"{path}: {e}"); continue

@@ -167,6 +167,9 @@ JS_IMPORT = r"""(?:from\s+|require\()\s*['"]([^'"]+)['"]"""
 PARSERS.update({
     ".js": structural("javascript", r"(?:function\s+(\w+)|(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)", inc=JS_IMPORT),
     ".ts": structural("typescript", r"(?:function\s+(\w+)|(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)", inc=JS_IMPORT),
+    ".php": structural("php", r"^\s*(?:(?:public|private|protected|static)\s+)*function\s+(\w+)"),
+    ".rb": structural("ruby", r"^\s*def\s+(?:self\.)?(\w+)", inc=r"^\s*require(?:_relative)?\s+['\"]([^'\"]+)['\"]"),
+    ".swift": structural("swift", r"^\s*(?:\w+\s+)*func\s+(\w+)"),
     ".go": structural("go", r"^func\s+(?:\([^)]*\)\s*)?(\w+)"),
     ".rs": structural("rust", r"^\s*(?:pub\s+)?fn\s+(\w+)", inc=r"^\s*mod\s+(\w+);"),
     ".kt": structural("kotlin", r"^\s*(?:\w+\s+)*fun\s+(\w+)"),

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from . import ai, behave, extras, graph, problems
 from .convert import TARGETS, convert as convert_file
 from .flow import cfg
+from .parsers import PARSERS
 
 app = FastAPI(title="CodeAtlas")
 state = {}
@@ -19,7 +20,17 @@ async def explain_errors(request: Request, exc: Exception):
     return JSONResponse({"detail": f"Server error in {request.url.path}: {type(exc).__name__}: {exc}"}, status_code=500)
 
 def load(root):
-    state["g"], state["src"], errors = graph.build(root)
+    g, src, errors = graph.build(root)
+    if not src:  # code may live only in build/dist/target folders: read those too before giving up
+        g, src, errors = graph.build(root, graph.HARD_SKIP)
+    if not src:
+        seen = {}
+        for f in Path(root).rglob("*"):
+            if f.is_file() and not graph.HARD_SKIP & set(f.relative_to(root).parts): seen[f.suffix.lower() or "(none)"] = seen.get(f.suffix.lower() or "(none)", 0) + 1
+        found = ", ".join(f"{e} x{n}" for e, n in sorted(seen.items(), key=lambda x: -x[1])[:10]) or "no files at all"
+        raise HTTPException(400, f"0 supported files found. The folder contains: {found}. Supported types: {', '.join(sorted(PARSERS))}. "
+                                 "Check that you picked the folder with the code (not an empty parent), and that the language is supported.")
+    state["g"], state["src"] = g, src
     return {**graph.to_json(state["g"]), "errors": errors, "report": graph.report(state["g"]),
             "files": len(state["src"]), "lines": sum(len(t.splitlines()) for t in state["src"].values())}
 
