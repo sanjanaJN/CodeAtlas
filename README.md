@@ -1,33 +1,177 @@
 # CodeAtlas
-Needs Python 3.10+ and internet. Windows: double-click start.bat. Mac/Linux: sh start.sh. Open http://localhost:8000 (refresh if it opens early).
-AI (needed for Convert and some Fixes): open the Convert code step and use the AI box. Paste a free Google Gemini or Groq key, a Claude key, or choose local Ollama. The key is tested on save and kept in memory only. Environment variables (ANTHROPIC_API_KEY, GEMINI_API_KEY, GROQ_API_KEY) still work.
-Editing the UI (needs Node): cd frontend && npm install && npm run build
-Tests: cd backend && python -m pytest
-How to use: 1) Open project: pick a folder or paste a public GitHub link. Every other step stays greyed out until a project is open. 2) Follow the steps in the right-hand panel in order, or jump to any step.
-Limits: links are matched by name; control flow treats switch/EVALUATE as plain statements and does not draw exception paths.
 
-## New in this version
+### Understand. Visualize. Analyze. Transform.
 
-- **Connections with reasons**: every link stores reason, file, line, snippet and confidence (high, medium, low). Ambiguous names become dashed low-confidence links instead of being hidden. Tests are linked to the code they test. See the Connections tab.
-- **Problem finder** (`GET /api/problems`): empty catch, bare except, unchecked subprocess results, infinite `while True`, GO TO, COBOL paragraph fall-through, COBOL PIC vs SQL DECIMAL mismatch, cycles, dead code, unreachable statements from the flowcharts, plus compiler/linter output (ruff, cobc, gfortran, javac, gcc, node, tsc, fpc, sqlfluff…) when installed.
-- **Correction** (`POST /api/fix`, `/api/fix/accept`): a rule-based or AI fix is re-checked by the compiler/linter, shown as a diff with a pass/fail badge, and only applied on Accept. `GET /api/download` returns the fixed project.
-- **Conversion** (`POST /api/convert`): AI draft with legacy-safe rules (COMP-3 → BigDecimal/Decimal, never float), `src:N` line mapping, notes, and a compile check. `GET /api/convert/targets` gives targets per language and the dependency order for folder conversion.
-- **Languages**: deep parsers for Python, Java, COBOL, Fortran, SQL; structural plugins for JavaScript, TypeScript, Go, Rust, Kotlin, C#, C, C++, Pascal, Classic BASIC, VB6, PL/I, Modula-2 (`backend/app/parsers.py`, one function per language).
-- **Flowcharts** use standard shapes: ovals for start/end, diamonds for decisions and loops, parallelograms for input/output.
-- **Exports**: Mermaid (`/api/export/mermaid`), PlantUML (`/api/export/plantuml`); the Markdown document now lists every connection with its proof.
-- **AI**: local and free by default through Ollama (`ollama pull qwen2.5-coder:7b`). Set `AI_PROVIDER=anthropic` with `ANTHROPIC_API_KEY` to use Claude. Answers cite `file:line`.
+CodeAtlas is an intelligent codebase analysis and visualization platform designed to make large and complex software projects easier to understand. It helps developers explore project architecture, visualize connections between files, identify potential problems, fix code, and convert legacy code into modern programming languages.
 
-## Also added
+## Live Demo
 
-- **All 13 connection reasons**: shared files and datasets (`ASSIGN TO`, `DSN=`, `open()`), environment variables, config keys, JCL job steps (`EXEC PGM=`), shell, cron and CI steps (`java X`, `python x.py`, `cobcrun`), and **hidden coupling from Git history**: files that changed together in 3 or more commits with no code link. Upload a zip that includes `.git` to get this.
-- **Architecture diff**: click Save baseline, load the newer version, then click Compare with baseline. Added nodes and links are shown in green, and removed ones are listed.
-- **Architecture rules**: in the Problems tab, enter rules like `ui -> db` (meaning ui must not use db). Violations appear as red links and as problems.
-- **Change-impact simulator** (Impact tab): lists affected symbols ranked by risk (distance, fan-in, legacy code, tables), the tests to run, and a pull-request summary you can copy.
-- **Transaction trace player**: ask for a flow such as "flow from create_order to ACCOUNTS", then click Play trace. It steps through each hop across languages and opens the source line that proves it.
-- **Business rules from COBOL**: the Business rules button turns IF/EVALUATE plus COMPUTE/MOVE/UPDATE into "When X, then Y" lines.
-- **Text to flowchart and flowchart to code**: describe a process one step per line (if/else/end, repeat/end) to get a flowchart, then turn the flowchart into a Python skeleton.
-- **Documentation drift**: upload an old Mermaid diagram with Check old diagram. Code links that are missing from the diagram turn red.
-- **PDF export** with jsPDF. **WebGL rendering** with Sigma.js and graphology for graphs over 1,500 nodes. **Level-of-detail** rendering (edges hidden while panning, labels hidden when zoomed out).
-- **Incremental analysis**: parse results are cached in SQLite by file hash (`CACHE_DB`, default `~/.codeatlas-cache.sqlite`).
-- **Saved views, shareable links** (`#view=…&node=…`), **comments on nodes**, and a **dark/light theme**.
-- **Golden accuracy test**: `pytest -s tests/test_golden.py` prints precision and recall against hand-checked edges (the test fixture `backend/tests/fixtures/shop` scores 1.00 / 1.00). Add more projects under `tests/golden/`. This fixture is test data only; the app itself ships with no sample project.
+https://codeatlas-r5x7.onrender.com/
+
+## Key Features
+
+### 1. Codebase Visualization
+- Generate interactive visual maps of project architecture.
+- Explore connections between files, functions, and symbols.
+- Generate flowcharts using standard flowchart shapes.
+- Export architecture diagrams using Mermaid and PlantUML.
+
+### 2. Multi-Language Support
+Supports deep parsing for:
+- Python
+- Java
+- COBOL
+- Fortran
+- SQL
+
+Also supports structural analysis for JavaScript, TypeScript, Go, Rust, Kotlin, C#, C, C++, Pascal, Classic BASIC, VB6, PL/I, and Modula-2.
+
+### 3. Connection Analysis
+- Identify relationships between files and functions.
+- Display the reason behind every connection.
+- Show source file, line number, code snippet, and confidence level.
+- Detect hidden dependencies using Git history.
+- Link tests to the code they test.
+
+### 4. Problem Detection
+Identify potential code issues, including:
+- Empty catch blocks and bare except statements.
+- Unchecked subprocess results.
+- Infinite loops.
+- Dead code and unreachable statements.
+- Circular dependencies.
+- COBOL-specific issues.
+- Compiler and linter errors when supported tools are installed.
+
+### 5. AI-Assisted Code Correction
+- Detect and suggest code corrections.
+- Recheck fixes using available compilers and linters.
+- Display changes as a diff.
+- Accept or reject suggested corrections.
+- Download the corrected project.
+
+### 6. Legacy Code Conversion
+- Convert code between supported programming languages.
+- Generate AI-assisted conversion drafts.
+- Preserve source-line mapping.
+- Include conversion notes and compile checks.
+- Apply legacy-safe conversion rules.
+
+### 7. Additional Capabilities
+- Architecture comparison using saved baselines.
+- Change-impact simulation.
+- Transaction trace visualization.
+- Business rule extraction from COBOL.
+- Text-to-flowchart and flowchart-to-code.
+- Documentation drift detection.
+- PDF and diagram exports.
+- Saved views and shareable links.
+- Comments on architecture nodes.
+- Dark and light themes.
+- Incremental analysis with SQLite caching.
+
+## Technology Stack
+
+- **Frontend:** JavaScript, HTML, CSS
+- **Backend:** Python, FastAPI
+- **Database / Caching:** SQLite
+- **Visualization:** Sigma.js, Graphology
+- **AI Integration:** Ollama, Gemini, Groq, Claude
+- **Testing:** Pytest
+
+## Getting Started
+
+### Requirements
+- Python 3.10 or later
+- Internet connection
+- Node.js (only required for frontend development)
+
+### Windows
+Double-click:
+
+`start.bat`
+
+### macOS / Linux
+Run:
+
+`sh start.sh`
+
+Then open:
+
+http://localhost:8000
+
+If the browser opens before the application is ready, refresh the page.
+
+## AI Configuration
+
+AI features are required for code conversion and certain code fixes.
+
+Supported providers:
+- Google Gemini
+- Groq
+- Anthropic Claude
+- Local Ollama
+
+Open the Convert code step and use the AI configuration box to provide your API key or select local Ollama.
+
+API keys entered through the interface are tested when saved and kept in memory only.
+
+Environment variables are also supported:
+
+- `ANTHROPIC_API_KEY`
+- `GEMINI_API_KEY`
+- `GROQ_API_KEY`
+
+For local Ollama, the recommended model is:
+
+`ollama pull qwen2.5-coder:7b`
+
+## Development
+
+### Frontend
+
+```bash
+cd frontend
+npm install
+npm run build
+```
+
+### Backend Tests
+
+```bash
+cd backend
+python -m pytest
+```
+
+For the golden accuracy test:
+
+```bash
+pytest -s tests/test_golden.py
+```
+
+## How to Use CodeAtlas
+
+1. Open the application.
+2. Select a local project folder or paste a public GitHub repository link.
+3. Once the project is loaded, the remaining analysis steps become available.
+4. Follow the steps in the right-hand panel or navigate directly to a required step.
+5. Explore architecture maps, connections, problems, impact analysis, and conversion features.
+
+## Project Limitations
+
+- Connections are matched by name.
+- Control flow currently treats `switch` and `EVALUATE` as plain statements.
+- Exception paths are not drawn in flowcharts.
+- Compiler and linter checks depend on the corresponding tools being installed.
+
+## Team
+
+**Team Name:** Phantom Forks
+
+**Project:** CodeAtlas
+
+**Event:** CODERED'26
+
+---
+
+CodeAtlas aims to simplify the understanding of complex software systems and make legacy codebases easier for developers to explore, maintain, and improve.
